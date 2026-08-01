@@ -84,6 +84,17 @@ pub fn collection() -> FontCollection {
     FONT_COLLECTION.with(|c| c.clone())
 }
 
+pub fn fallback_chain(primary: &str) -> Vec<String> {
+    let mut names: Vec<String> = FONTS
+        .get()
+        .map(|m| m.keys().filter(|n| n.as_str() != primary).cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    let mut chain = vec![primary.to_string()];
+    chain.extend(names);
+    chain
+}
+
 pub fn font(family: &str, size: f32) -> skia_safe::Font {
     let typeface = FONTS
         .get()

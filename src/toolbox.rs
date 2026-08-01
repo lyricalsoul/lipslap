@@ -159,8 +159,10 @@ pub struct TextStyle<'a> {
 }
 
 fn build_paragraph(style: TextStyle, text: &str, paint: &Paint, max_width: f32, line_height: Option<f32>, shadow: bool) -> Paragraph {
+    let chain = crate::fonts::fallback_chain(style.family);
+    let families: Vec<&str> = chain.iter().map(String::as_str).collect();
     let mut sk_style = SkTextStyle::new();
-    sk_style.set_font_families(&[style.family]);
+    sk_style.set_font_families(&families);
     sk_style.set_font_size(style.size);
     sk_style.set_foreground_paint(paint);
     if let Some(line_height) = line_height {
