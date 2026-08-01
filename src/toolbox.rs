@@ -1,6 +1,9 @@
+use skia_safe::textlayout::{Paragraph, ParagraphBuilder, ParagraphStyle, TextShadow, TextStyle as SkTextStyle};
 use skia_safe::{
     gradient, Canvas, ClipOp, Color, Color4f, ColorFilter, ColorMatrix, Font, Image, Paint, Point, RRect, Rect, TileMode,
 };
+
+const LAYOUT_MAX_WIDTH: f32 = 100_000.0;
 
 fn parse_hex(hex: &str) -> (i32, i32, i32) {
     let hex = hex.trim_start_matches('#');
@@ -155,14 +158,51 @@ pub struct TextStyle<'a> {
     pub size: f32,
 }
 
+fn build_paragraph(style: TextStyle, text: &str, paint: &Paint, max_width: f32, line_height: Option<f32>, shadow: bool) -> Paragraph {
+    let mut sk_style = SkTextStyle::new();
+    sk_style.set_font_families(&[style.family]);
+    sk_style.set_font_size(style.size);
+    sk_style.set_foreground_paint(paint);
+    if let Some(line_height) = line_height {
+        sk_style.set_height(line_height / style.size);
+        sk_style.set_height_override(true);
+    }
+    if shadow {
+        sk_style.add_shadow(TextShadow::new(Color::from_argb(77, 0, 0, 0), Point::new(1.0, 2.0), 0.0));
+    }
+    let mut para_style = ParagraphStyle::new();
+    para_style.set_text_style(&sk_style);
+    let mut builder = ParagraphBuilder::new(&para_style, crate::fonts::collection());
+    builder.add_text(text);
+    let mut paragraph = builder.build();
+    paragraph.layout(max_width);
+    paragraph
+}
+
+pub fn measure_text_style(style: TextStyle, text: &str) -> f32 {
+    build_paragraph(style, text, &Paint::default(), LAYOUT_MAX_WIDTH, None, false).max_intrinsic_width()
+}
+
+pub fn draw_str(canvas: &Canvas, text: &str, pos: Point, style: TextStyle, paint: &Paint) {
+    let paragraph = build_paragraph(style, text, paint, LAYOUT_MAX_WIDTH, None, false);
+    let baseline = paragraph.alphabetic_baseline();
+    paragraph.paint(canvas, Point::new(pos.x, pos.y - baseline));
+}
+
+pub fn draw_str_with_shadow(canvas: &Canvas, text: &str, pos: Point, style: TextStyle, paint: &Paint) {
+    let paragraph = build_paragraph(style, text, paint, LAYOUT_MAX_WIDTH, None, true);
+    let baseline = paragraph.alphabetic_baseline();
+    paragraph.paint(canvas, Point::new(pos.x, pos.y - baseline));
+}
+
 pub fn write_text_considering_width(canvas: &Canvas, paint: &Paint, style: TextStyle, text: &str, pos: Point, max_width: f32) {
     let mut current_size = style.size;
-    let mut font = crate::fonts::font(style.family, current_size);
-    while measure_text(&font, text) > max_width && current_size > 1.0 {
+    let mut current_style = TextStyle { family: style.family, size: current_size };
+    while measure_text_style(current_style, text) > max_width && current_size > 1.0 {
         current_size -= 1.0;
-        font = crate::fonts::font(style.family, current_size);
+        current_style = TextStyle { family: style.family, size: current_size };
     }
-    canvas.draw_str(text, pos, &font, paint);
+    draw_str(canvas, text, pos, current_style, paint);
 }
 
 pub fn write_text_centralized_considering(
@@ -174,16 +214,9 @@ pub fn write_text_centralized_considering(
     y: f32,
     max_width: f32,
 ) {
-    let font = crate::fonts::font(style.family, style.size);
-    let width = measure_text(&font, text);
+    let width = measure_text_style(style, text);
     let x = (left_boundary + (max_width - width) / 2.0).abs();
     write_text_considering_width(canvas, paint, style, text, Point::new(x, y), max_width);
-}
-
-pub fn draw_text_shadow(canvas: &Canvas, family: &str, size: f32, text: &str, x: f32, y: f32) {
-    let font = crate::fonts::font(family, size);
-    let p = paint(Color::from_argb(77, 0, 0, 0));
-    canvas.draw_str(text, Point::new(x + 1.0, y + 2.0), &font, &p);
 }
 
 pub fn readable_number(n: f64) -> String {
@@ -252,19 +285,7 @@ pub fn grid_layout(count: usize, area: Rect, aspect_ratio: f32, gap: f32) -> Vec
 }
 
 pub fn draw_text_wrapped(canvas: &Canvas, paint: &Paint, style: TextStyle, text: &str, pos: Point, max_width: f32, line_height: f32) {
-    let font = crate::fonts::font(style.family, style.size);
-    let (x, mut y) = (pos.x, pos.y);
-    let mut line = String::new();
-    let words: Vec<&str> = text.split(' ').collect();
-    for (n, word) in words.iter().enumerate() {
-        let test_line = format!("{line}{word} ");
-        if measure_text(&font, &test_line) > max_width && n > 0 {
-            canvas.draw_str(&line, Point::new(x, y), &font, paint);
-            line = format!("{word} ");
-            y += line_height;
-        } else {
-            line = test_line;
-        }
-    }
-    canvas.draw_str(&line, Point::new(x, y), &font, paint);
+    let paragraph = build_paragraph(style, text, paint, max_width, Some(line_height), false);
+    let baseline = paragraph.alphabetic_baseline();
+    paragraph.paint(canvas, Point::new(pos.x, pos.y - baseline));
 }

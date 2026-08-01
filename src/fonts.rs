@@ -1,9 +1,14 @@
+use skia_safe::textlayout::{FontCollection, TypefaceFontProvider};
 use skia_safe::{FontMgr, Typeface};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 static FONTS: OnceLock<HashMap<String, Typeface>> = OnceLock::new();
 static FALLBACK_TYPEFACE: OnceLock<Typeface> = OnceLock::new();
+
+thread_local! {
+    static FONT_COLLECTION: FontCollection = build_collection();
+}
 
 fn font_name_from_path(path: &std::path::Path) -> String {
     let file_name = path.file_name().unwrap().to_string_lossy().to_string();
@@ -29,7 +34,7 @@ fn collect_font_paths(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) 
         let path = entry.path();
         if path.is_dir() {
             collect_font_paths(&path, out);
-        } else if path.extension().is_some_and(|e| e == "ttf") {
+        } else if path.extension().is_some_and(|e| e == "ttf" || e == "otf") {
             out.push(path);
         }
     }
@@ -47,7 +52,7 @@ pub fn load_fonts() {
             eprintln!("fonts: failed to read {}", path.display());
             continue;
         };
-        
+
         let typeface = font_mgr
             .new_from_data(&bytes, None)
             .or_else(|| font_mgr.match_family_style(&name, skia_safe::FontStyle::default()));
@@ -58,7 +63,25 @@ pub fn load_fonts() {
             None => eprintln!("fonts: failed to register {name}"),
         }
     }
+
     let _ = FONTS.set(map);
+}
+
+fn build_collection() -> FontCollection {
+    let mut provider = TypefaceFontProvider::new();
+    if let Some(map) = FONTS.get() {
+        for (name, typeface) in map {
+            provider.register_typeface(typeface.clone(), Some(name.as_str()));
+        }
+    }
+    let mut collection = FontCollection::new();
+    collection.set_asset_font_manager(Some(provider.into()));
+    collection.set_default_font_manager(FontMgr::default(), None);
+    collection
+}
+
+pub fn collection() -> FontCollection {
+    FONT_COLLECTION.with(|c| c.clone())
 }
 
 pub fn font(family: &str, size: f32) -> skia_safe::Font {
