@@ -4,6 +4,8 @@
 pub mod fonts;
 pub mod generator;
 pub mod imaging;
+#[cfg(target_os = "linux")]
+mod jpeg;
 pub mod logging;
 pub mod overlay;
 pub mod preview;

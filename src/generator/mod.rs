@@ -120,6 +120,10 @@ fn render_image_sync(width: i32, height: i32, format: OutputFormat, draw: impl F
 
     let snapshot = surface.image_snapshot();
     let (encoded_format, quality) = format.into_skia();
+    #[cfg(target_os = "linux")]
+    if let OutputFormat::Jpeg { quality } = format {
+        return crate::logging::timed("generator.render_image", "encode", || crate::jpeg::encode(&mut surface, quality));
+    }
     let encoded = crate::logging::timed("generator.render_image", "encode", || {
         skia_safe::encode::image(None, &snapshot, encoded_format, quality)
     })
