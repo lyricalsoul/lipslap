@@ -86,6 +86,8 @@ pub async fn serve(registry: Registry, options: ServeOptions) -> anyhow::Result<
     let generate = warp::path("generate")
         .and(warp::post())
         .and(warp::header::optional::<String>("x-api-key"))
+        // checked before the key is, so without a limit anyone could fill the memory.
+        .and(warp::body::content_length_limit(1 << 20))
         .and(warp::body::json())
         .and_then(move |provided_key: Option<String>, data: GenerateData| {
             let base_url = base_url.clone();
@@ -137,7 +139,21 @@ pub async fn serve(registry: Registry, options: ServeOptions) -> anyhow::Result<
     let routes = routes.or(preview_routes);
 
     println!("listening on port {}", options.port);
-    warp::serve(routes).run(([0, 0, 0, 0], options.port)).await;
+    warp::serve(routes)
+        .bind(([0, 0, 0, 0], options.port))
+        .await
+        .graceful(stop_signal())
+        .run()
+        .await;
 
     Ok(())
+}
+
+/// Docker stops a container with SIGTERM. Unhandled, it waits 10 seconds and then kills the process.
+async fn stop_signal() {
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal handler");
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
 }
