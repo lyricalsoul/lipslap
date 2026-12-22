@@ -83,3 +83,156 @@ fn malformed_colors_do_not_panic() {
         toolbox::color(bad);
     }
 }
+
+// serves each response in turn, repeating the last one, and counts the requests.
+fn image_server(responses: Vec<Vec<u8>>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/{}.png", listener.local_addr().unwrap(), responses.len());
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = hits.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = stream.write_all(&responses[n.min(responses.len() - 1)]);
+        }
+    });
+    (url, hits)
+}
+
+fn ok(body: &[u8]) -> Vec<u8> {
+    [format!("HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: {}\r\n\r\n", body.len()).as_bytes(), body].concat()
+}
+
+fn png(w: i32, h: i32) -> Vec<u8> {
+    let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+    surface.canvas().clear(skia_safe::Color::RED);
+    skia_safe::encode::image(None, &surface.image_snapshot(), skia_safe::EncodedImageFormat::PNG, 100).unwrap().as_bytes().to_vec()
+}
+
+#[tokio::test]
+async fn one_failed_download_is_retried() {
+    setup().await;
+    let (url, hits) = image_server(vec![b"HTTP/1.1 503 Busy\r\nconnection: close\r\ncontent-length: 0\r\n\r\n".to_vec(), ok(&png(8, 8))]);
+    imaging::load_image(&reqwest::Client::new(), &url, 4, 4, true).await.unwrap();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_missing_image_is_not_retried() {
+    setup().await;
+    let (url, hits) = image_server(vec![b"HTTP/1.1 404 No\r\nconnection: close\r\ncontent-length: 0\r\n\r\n".to_vec()]);
+    assert!(imaging::load_image(&reqwest::Client::new(), &url, 5, 5, true).await.is_err());
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn oversized_downloads_are_refused() {
+    setup().await;
+    let mut body = png(8, 8);
+    body.resize(60 << 20, 0);
+    let (url, _) = image_server(vec![ok(&body)]);
+    let error = imaging::load_image(&reqwest::Client::new(), &url, 6, 6, true).await.unwrap_err();
+    assert!(error.to_string().contains("too large"), "{error}");
+}
+
+#[test]
+fn images_with_too_many_pixels_are_refused() {
+    assert!(imaging::resize_cover_jpeg(&png(20_000, 4_000), 8, 8, true).is_none());
+    assert!(imaging::resize_cover_jpeg(&png(4_000, 4_000), 8, 8, true).is_some());
+}
+
+#[test]
+fn numbers_roll_over_to_the_next_unit() {
+    for (n, text) in [(999.0, "999"), (1000.0, "1.0k"), (999_949.0, "999.9k"), (999_950.0, "1.0m"), (999_999_999.0, "1.0b")] {
+        assert_eq!(toolbox::readable_number(n), text);
+    }
+}
+
+#[test]
+fn shrunk_text_stays_centered() {
+    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 100)).unwrap();
+    surface.canvas().clear(skia_safe::Color::WHITE);
+    let style = toolbox::TextStyle { family: "Helvetica", size: 40.0 };
+    toolbox::write_text_centralized_considering(surface.canvas(), &toolbox::paint(skia_safe::Color::BLACK), style, &"H".repeat(30), 300.0, 60.0, 300.0);
+    let pixmap = surface.peek_pixels().unwrap();
+    let inked: Vec<i32> = (0..900).filter(|&x| (0..100).any(|y| pixmap.get_color((x, y)) != skia_safe::Color::WHITE)).collect();
+    let (left, right) = (inked[0] - 300, 600 - inked[inked.len() - 1]);
+    assert!(left >= 0 && (left - right).abs() <= 6, "left gap {left}, right gap {right}");
+}
+
+struct Photo;
+
+#[async_trait]
+impl Template for Photo {
+    fn width(&self) -> i32 {
+        333
+    }
+    fn height(&self) -> i32 {
+        201
+    }
+    async fn draw(&self, _client: &reqwest::Client, _meta: &GenerateData) -> anyhow::Result<Draw> {
+        Ok(Box::new(|canvas| toolbox::draw_gradient_rectangle(canvas, 0.0, 0.0, 333.0, 201.0, "#ee0d92", 0.0)))
+    }
+}
+
+#[tokio::test]
+async fn saved_jpegs_match_what_was_drawn() {
+    setup().await;
+    let data = GenerateData { id: Some("photo".into()), theme: "photo".into(), overlays: vec![], data: serde_json::Value::Null };
+    generate_photo(data).await;
+    let bytes = std::fs::read(imaging::generation_cache_dir().join("photo.jpg")).unwrap();
+    let image = skia_safe::images::deferred_from_encoded_data(skia_safe::Data::new_copy(&bytes), None).unwrap();
+    assert_eq!((image.width(), image.height()), (333, 201));
+    let image = image.make_raster_image(None, skia_safe::image::CachingHint::Disallow).unwrap();
+    let top = image.peek_pixels().unwrap().get_color((166, 1));
+    for (got, want) in [(top.r(), 0xee), (top.g(), 0x0d), (top.b(), 0x92)] {
+        assert!((got as i32 - want).abs() <= 4, "{top:?}");
+    }
+}
+
+async fn generate_photo(data: GenerateData) {
+    let registry = Registry::new().register("photo", Photo);
+    lipslap::generator::generate(&registry, &reqwest::Client::new(), data).await.unwrap();
+}
+
+// how many of 8 simultaneous requests for one new image succeeded, and how many downloads they made.
+async fn load_together(response: Vec<u8>, size: u32) -> (usize, usize) {
+    setup().await;
+    let (url, hits) = image_server(vec![response]);
+    let client = reqwest::Client::new();
+    let loads: Vec<_> = (0..8)
+        .map(|_| {
+            let (client, url) = (client.clone(), url.clone());
+            tokio::spawn(async move { imaging::load_image(&client, &url, size, size, true).await.is_ok() })
+        })
+        .collect();
+    let mut loaded = 0;
+    for load in loads {
+        loaded += load.await.unwrap() as usize;
+    }
+    (loaded, hits.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+#[tokio::test]
+async fn simultaneous_requests_share_one_download() {
+    assert_eq!(load_together(ok(&png(8, 8)), 9).await, (8, 1));
+}
+
+#[tokio::test]
+async fn simultaneous_requests_share_one_failure() {
+    let missing = b"HTTP/1.1 404 No\r\nconnection: close\r\ncontent-length: 0\r\n\r\n".to_vec();
+    assert_eq!(load_together(missing, 10).await, (0, 1));
+}
+
+#[tokio::test]
+async fn a_failure_is_not_remembered() {
+    setup().await;
+    let missing = b"HTTP/1.1 404 No\r\nconnection: close\r\ncontent-length: 0\r\n\r\n".to_vec();
+    let (url, _) = image_server(vec![missing, ok(&png(8, 8))]);
+    let client = reqwest::Client::new();
+    assert!(imaging::load_image(&client, &url, 11, 11, true).await.is_err());
+    assert!(imaging::load_image(&client, &url, 11, 11, true).await.is_ok());
+}
