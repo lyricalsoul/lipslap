@@ -2,11 +2,12 @@ use sha1::{Digest, Sha1};
 use skia_safe::{
     surfaces, AlphaType, ColorType, EncodedImageFormat, ISize, ImageInfo, Rect, SamplingOptions,
 };
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::fs;
-use tokio::sync::Semaphore;
+use tokio::sync::{OnceCell, Semaphore};
 
 const MAX_DOWNLOAD_BYTES: usize = 50 << 20;
 /// Decoding takes 4 bytes per pixel, so this is about 256 MB. A small file can unpack to far more.
@@ -183,6 +184,36 @@ pub async fn download_image(
     Ok(resized)
 }
 
+type Download = Arc<OnceCell<Result<Vec<u8>, String>>>;
+
+/// Like `download_image`, but simultaneous calls for the same image share one download and its result.
+async fn download_image_once(
+    client: &reqwest::Client,
+    url: &str,
+    x: u32,
+    y: u32,
+    high_quality: bool,
+) -> anyhow::Result<Vec<u8>> {
+    static RUNNING: LazyLock<Mutex<HashMap<String, Download>>> = LazyLock::new(Default::default);
+
+    let key = hashed_image_url(url, x, y);
+    let download = RUNNING.lock().unwrap().entry(key.clone()).or_default().clone();
+    // if the request doing the download is dropped, one of those waiting takes over.
+    let result = download
+        .get_or_init(|| async {
+            download_image(client, url, x, y, high_quality).await.map_err(|e| e.to_string())
+        })
+        .await
+        .clone();
+
+    // forgotten once done: the disk cache has the image now, and a failure deserves a new try.
+    let mut running = RUNNING.lock().unwrap();
+    if running.get(&key).is_some_and(|current| Arc::ptr_eq(current, &download)) {
+        running.remove(&key);
+    }
+    result.map_err(anyhow::Error::msg)
+}
+
 pub async fn load_image(
     client: &reqwest::Client,
     url: &str,
@@ -193,7 +224,7 @@ pub async fn load_image(
     let bytes = if let Some(cached) = get_image_from_disk(url, x, y).await {
         cached
     } else {
-        download_image(client, url, x, y, high_quality).await?
+        download_image_once(client, url, x, y, high_quality).await?
     };
 
     skia_safe::images::deferred_from_encoded_data(skia_safe::Data::new_copy(&bytes), None)
