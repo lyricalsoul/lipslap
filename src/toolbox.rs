@@ -198,14 +198,19 @@ pub fn draw_str_with_shadow(canvas: &Canvas, text: &str, pos: Point, style: Text
     paragraph.paint(canvas, Point::new(pos.x, pos.y - baseline));
 }
 
-pub fn write_text_considering_width(canvas: &Canvas, paint: &Paint, style: TextStyle, text: &str, pos: Point, max_width: f32) {
-    let mut current_size = style.size;
-    let mut current_style = TextStyle { family: style.family, size: current_size };
-    while measure_text_style(current_style, text) > max_width && current_size > 1.0 {
-        current_size -= 1.0;
-        current_style = TextStyle { family: style.family, size: current_size };
+/// The style at the largest size that fits `max_width`, and the text's width at that size.
+fn shrink_to_fit<'a>(mut style: TextStyle<'a>, text: &str, max_width: f32) -> (TextStyle<'a>, f32) {
+    let mut width = measure_text_style(style, text);
+    while width > max_width && style.size > 1.0 {
+        style.size -= 1.0;
+        width = measure_text_style(style, text);
     }
-    draw_str(canvas, text, pos, current_style, paint);
+    (style, width)
+}
+
+pub fn write_text_considering_width(canvas: &Canvas, paint: &Paint, style: TextStyle, text: &str, pos: Point, max_width: f32) {
+    let (style, _) = shrink_to_fit(style, text, max_width);
+    draw_str(canvas, text, pos, style, paint);
 }
 
 pub fn write_text_centralized_considering(
@@ -217,17 +222,18 @@ pub fn write_text_centralized_considering(
     y: f32,
     max_width: f32,
 ) {
-    let width = measure_text_style(style, text);
-    let x = (left_boundary + (max_width - width) / 2.0).abs();
-    write_text_considering_width(canvas, paint, style, text, Point::new(x, y), max_width);
+    let (style, width) = shrink_to_fit(style, text, max_width);
+    let x = left_boundary + (max_width - width) / 2.0;
+    draw_str(canvas, text, Point::new(x, y), style, paint);
 }
 
 pub fn readable_number(n: f64) -> String {
+    // the limits sit where one decimal would round up to 1000.0 of the smaller unit.
     if n < 1000.0 {
         format!("{n}")
-    } else if n < 1_000_000.0 {
+    } else if n < 999_950.0 {
         format!("{:.1}k", n / 1000.0)
-    } else if n < 1_000_000_000.0 {
+    } else if n < 999_950_000.0 {
         format!("{:.1}m", n / 1_000_000.0)
     } else {
         format!("{:.1}b", n / 1_000_000_000.0)
