@@ -8,6 +8,10 @@ use std::time::{Duration, SystemTime};
 use tokio::fs;
 use tokio::sync::Semaphore;
 
+const MAX_DOWNLOAD_BYTES: usize = 50 << 20;
+/// Decoding takes 4 bytes per pixel, so this is about 256 MB. A small file can unpack to far more.
+const MAX_PIXELS: i64 = 64_000_000;
+
 pub fn cache_dir() -> PathBuf {
     std::env::var("CACHE_DIR")
         .unwrap_or_else(|_| ".cache/ditto".into())
@@ -59,6 +63,10 @@ async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub fn resize_cover_jpeg(bytes: &[u8], x: u32, y: u32, high_quality: bool) -> Option<Vec<u8>> {
     let image =
         skia_safe::images::deferred_from_encoded_data(skia_safe::Data::new_copy(bytes), None)?;
+
+    if image.width() as i64 * image.height() as i64 > MAX_PIXELS {
+        return None;
+    }
 
     let (src_w, src_h) = (image.width() as f32, image.height() as f32);
     let (dst_w, dst_h) = (x as f32, y as f32);
@@ -136,7 +144,12 @@ pub async fn download_image(
     y: u32,
     high_quality: bool,
 ) -> anyhow::Result<Vec<u8>> {
-    let response = client.get(url).send().await?;
+    let mut response = client.get(url).send().await;
+    // one quick retry, or a single hiccup would lose the whole image. Not after a timeout: the caller is out of time too.
+    if response.as_ref().map_or_else(|e| !e.is_timeout(), |r| r.status().is_server_error()) {
+        response = client.get(url).send().await;
+    }
+    let mut response = response?;
     if !response.status().is_success() {
         anyhow::bail!("failed to download image {url} (status {})", response.status());
     }
@@ -145,7 +158,13 @@ pub async fn download_image(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let bytes = response.bytes().await?.to_vec();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len() + chunk.len() > MAX_DOWNLOAD_BYTES {
+            anyhow::bail!("image {url} is too large");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
     let bytes = if is_mp4(url, content_type.as_deref()) {
         extract_first_frame(&bytes).await?
@@ -188,6 +207,8 @@ pub async fn load_image_from_assets(path: &str, x: u32, y: u32) -> anyhow::Resul
         .ok_or_else(|| anyhow::anyhow!("failed to decode/resize asset {path}"))?;
 
     skia_safe::images::deferred_from_encoded_data(skia_safe::Data::new_copy(&bytes), None)
+        // decoded once here, not again on every draw.
+        .and_then(|image| image.make_raster_image(None, skia_safe::image::CachingHint::Disallow))
         .ok_or_else(|| anyhow::anyhow!("failed to decode asset {path}"))
 }
 
@@ -218,12 +239,15 @@ pub async fn clear_cache() -> std::io::Result<()> {
 async fn remove_older_than(dir: &PathBuf, max_age_days: f64) -> std::io::Result<()> {
     let mut entries = fs::read_dir(dir).await?;
     while let Some(entry) = entries.next_entry().await? {
-        let metadata = entry.metadata().await?;
+        // it may be gone already, which must not stop the rest of the cleanup.
+        let Ok(metadata) = entry.metadata().await else {
+            continue;
+        };
         if metadata.is_dir() {
             continue;
         }
-        let created = metadata.created().unwrap_or(SystemTime::now());
-        let age_days = created
+        let modified = metadata.modified().unwrap_or(SystemTime::now());
+        let age_days = modified
             .elapsed()
             .unwrap_or_default()
             .as_secs_f64()
