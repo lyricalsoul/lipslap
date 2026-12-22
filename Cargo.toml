@@ -1,5 +1,5 @@
 [package]
-name = "ditto"
+name = "lipslap"
 version = "0.1.2"
 edition = "2024"
 
@@ -8,11 +8,10 @@ anyhow = "1.0.103"
 async-trait = "0.1.89"
 hex = "0.4.3"
 inventory = "0.3.24"
-reqwest = { version = "0.13.4", features = ["stream"] }
+reqwest = "0.13.5"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
 sha1 = "0.11.0"
-skia-safe = { version = "0.99.0", features = ["binary-cache", "embed-icudtl", "jpeg", "pdf", "svg", "textlayout", "webp", "webp-decode", "webp-encode"], default-features = false }
+skia-safe = { version = "0.159.0", features = ["binary-cache", "embed-icudtl", "jpeg", "pdf", "svg", "textlayout", "webp", "webp-decode", "webp-encode"], default-features = false }
 tokio = { version = "1.52.3", features = ["full"] }
-tokio-cron-scheduler = "0.15.1"
 warp = { version = "0.4.3", features = ["server"] }

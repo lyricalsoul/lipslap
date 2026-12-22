@@ -5,10 +5,10 @@ use skia_safe::Canvas;
 use std::collections::HashMap;
 
 /// What `Template::draw` hands back: a closure that draws onto the canvas,
-/// boxed so it can cross onto ditto's blocking render pool.
+/// boxed so it can cross onto lipslap's blocking render pool.
 pub type Draw = Box<dyn FnOnce(&Canvas) + Send>;
 
-/// A theme a consumer registers with ditto. A theme only draws — `ditto`
+/// A theme a consumer registers with lipslap. A theme only draws — `lipslap`
 /// owns surface allocation, runs the draw off the async runtime, applies any
 /// requested overlays, and encodes the result according to `output_format()`.
 #[async_trait]
@@ -28,7 +28,7 @@ pub trait Template: Send + Sync {
     async fn draw(&self, client: &reqwest::Client, meta: &GenerateData) -> anyhow::Result<Draw>;
 }
 
-/// The set of themes a ditto-based server exposes. Consumers build one with
+/// The set of themes a lipslap-based server exposes. Consumers build one with
 /// `Registry::new().register("name", MyTemplate)` and hand it to `serve`.
 #[derive(Default)]
 pub struct Registry {

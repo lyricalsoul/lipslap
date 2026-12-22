@@ -2,9 +2,11 @@ use sha1::{Digest, Sha1};
 use skia_safe::{
     surfaces, AlphaType, ColorType, EncodedImageFormat, ISize, ImageInfo, Rect, SamplingOptions,
 };
-use std::path::PathBuf;
-use std::time::SystemTime;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::{Duration, SystemTime};
 use tokio::fs;
+use tokio::sync::Semaphore;
 
 pub fn cache_dir() -> PathBuf {
     std::env::var("CACHE_DIR")
@@ -44,11 +46,14 @@ pub async fn get_image_from_disk(id: &str, x: u32, y: u32) -> Option<Vec<u8>> {
 
 pub async fn save_image(id: &str, x: u32, y: u32, image: &[u8]) -> std::io::Result<()> {
     fs::create_dir_all(cache_dir()).await?;
-    fs::write(
-        cache_dir().join(format!("{}.jpg", hashed_image_url(id, x, y))),
-        image,
-    )
-    .await
+    write_atomic(&cache_dir().join(format!("{}.jpg", hashed_image_url(id, x, y))), image).await
+}
+
+/// Writes to a temporary name first, so nobody can read a half-written file.
+async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension(format!("{}.tmp", crate::generator::random_id()));
+    fs::write(&tmp, bytes).await?;
+    fs::rename(&tmp, path).await
 }
 
 pub fn resize_cover_jpeg(bytes: &[u8], x: u32, y: u32, high_quality: bool) -> Option<Vec<u8>> {
@@ -104,22 +109,18 @@ fn is_mp4(url: &str, content_type: Option<&str>) -> bool {
 }
 
 async fn extract_first_frame(video: &[u8]) -> anyhow::Result<Vec<u8>> {
-    use std::time::UNIX_EPOCH;
-
-    let tmp_path = std::env::temp_dir().join(format!(
-        "ditto-frame-{}-{}.mp4",
-        std::process::id(),
-        SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-    ));
+    let tmp_path = std::env::temp_dir().join(format!("lipslap-frame-{}.mp4", crate::generator::random_id()));
     fs::write(&tmp_path, video).await?;
 
     let result = tokio::process::Command::new("ffmpeg")
         .args(["-i", tmp_path.to_str().unwrap(), "-frames:v", "1", "-f", "image2", "-vcodec", "png", "pipe:1"])
-        .output()
-        .await;
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let result = tokio::time::timeout(Duration::from_secs(10), result).await;
     let _ = fs::remove_file(&tmp_path).await;
 
-    let output = result.map_err(|e| anyhow::anyhow!("failed to spawn ffmpeg: {e}"))?;
+    let output = result.map_err(|_| anyhow::anyhow!("ffmpeg timed out"))?.map_err(|e| anyhow::anyhow!("failed to spawn ffmpeg: {e}"))?;
     if !output.status.success() || output.stdout.is_empty() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         eprintln!("ffmpeg exited {}: {stderr}", output.status);
@@ -152,7 +153,12 @@ pub async fn download_image(
         bytes
     };
 
-    let resized = resize_cover_jpeg(&bytes, x, y, high_quality)
+    // decoding and scaling takes tens of milliseconds, too long to hold up the async runtime. One per cpu, since more only compete.
+    static RESIZES: LazyLock<Semaphore> =
+        LazyLock::new(|| Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())));
+    let _permit = RESIZES.acquire().await?;
+    let resized = tokio::task::spawn_blocking(move || resize_cover_jpeg(&bytes, x, y, high_quality))
+        .await?
         .ok_or_else(|| anyhow::anyhow!("failed to decode/resize image {url}"))?;
     save_image(url, x, y, &resized).await?;
     Ok(resized)
@@ -176,15 +182,10 @@ pub async fn load_image(
 }
 
 pub async fn load_image_from_assets(path: &str, x: u32, y: u32) -> anyhow::Result<skia_safe::Image> {
-    let bytes = if let Some(cached) = get_image_from_disk(path, x, y).await {
-        cached
-    } else {
-        let source = fs::read(format!("./assets/images/{path}")).await?;
-        let resized = resize_cover_jpeg(&source, x, y, true)
-            .ok_or_else(|| anyhow::anyhow!("failed to decode/resize asset {path}"))?;
-        save_image(path, x, y, &resized).await?;
-        resized
-    };
+    // not cached on disk: that cache outlives a deploy, so a new version would keep drawing the old art.
+    let source = fs::read(format!("./assets/images/{path}")).await?;
+    let bytes = resize_cover_jpeg(&source, x, y, true)
+        .ok_or_else(|| anyhow::anyhow!("failed to decode/resize asset {path}"))?;
 
     skia_safe::images::deferred_from_encoded_data(skia_safe::Data::new_copy(&bytes), None)
         .ok_or_else(|| anyhow::anyhow!("failed to decode asset {path}"))
@@ -210,7 +211,7 @@ pub fn average_luminance(image: &skia_safe::Image, x: i32, y: i32, w: i32, h: i3
 
 pub async fn clear_cache() -> std::io::Result<()> {
     remove_older_than(&cache_dir(), 2.0).await?;
-    remove_older_than(&generation_cache_dir(), 0.0).await?;
+    remove_older_than(&generation_cache_dir(), 1.0).await?;
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 //! A registry of named draw-time overlays, in the same spirit as `preview!`.
-//! Consumers register one with `ditto::overlay!("name", |canvas, w, h, data| ...)`
+//! Consumers register one with `lipslap::overlay!("name", |canvas, w, h, data| ...)`
 //! next to wherever makes sense in their own code, then request it per
 //! request via `GenerateData.overlays`. Unlike `preview!`, this isn't
 //! debug-only — overlays like a watermark or a confidentiality banner are a

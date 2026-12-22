@@ -54,7 +54,7 @@ pub fn load_fonts() {
         };
 
         let typeface = font_mgr
-            .new_from_data(&bytes, None)
+            .new_from_data(skia_safe::Data::new_copy(&bytes), None)
             .or_else(|| font_mgr.match_family_style(&name, skia_safe::FontStyle::default()));
         match typeface {
             Some(typeface) => {

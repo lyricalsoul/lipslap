@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::json;
 use std::convert::Infallible;
 use std::sync::Arc;
-use tokio_cron_scheduler::{Job, JobScheduler};
+use std::time::Duration;
 use warp::Filter;
 
 pub struct ServeOptions {
@@ -42,27 +42,28 @@ struct ErrorResponse {
     message: String,
 }
 
-/// Boots the ditto HTTP server: /status, /metadata, /generate, and /results
-/// static file serving, plus a daily cache-cleanup cron job. Call once with
+/// Boots the lipslap HTTP server: /status, /metadata, /generate, and /results
+/// static file serving, plus an hourly cache cleanup. Call once with
 /// the themes your consumer registered.
 pub async fn serve(registry: Registry, options: ServeOptions) -> anyhow::Result<()> {
     crate::imaging::create_directories().await?;
     crate::fonts::load_fonts();
 
     let registry = Arc::new(registry);
-    let http_client = reqwest::Client::new();
+    let http_client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(12))
+        .build()?;
 
-    let scheduler = JobScheduler::new().await?;
-    scheduler
-        .add(Job::new_async("0 0 3 * * *", |_uuid, _l| {
-            Box::pin(async {
-                if let Err(e) = crate::imaging::clear_cache().await {
-                    eprintln!("clear_cache failed: {e}");
-                }
-            })
-        })?)
-        .await?;
-    scheduler.start().await?;
+    tokio::spawn(async {
+        let mut hourly = tokio::time::interval(Duration::from_secs(60 * 60));
+        loop {
+            hourly.tick().await;
+            if let Err(e) = crate::imaging::clear_cache().await {
+                eprintln!("clear_cache failed: {e}");
+            }
+        }
+    });
 
     let status = warp::path("status").map(|| warp::reply::json(&json!({ "status": "ok" })));
 
@@ -71,7 +72,7 @@ pub async fn serve(registry: Registry, options: ServeOptions) -> anyhow::Result<
     let metadata = warp::path("metadata").map(move || {
         warp::reply::json(&json!({
             "name": instance_name,
-            "engine": "ditto",
+            "engine": "lipslap",
             "scheme": 1.0,
             "themes": metadata_registry.theme_names(),
         }))

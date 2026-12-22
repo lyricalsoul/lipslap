@@ -1,5 +1,5 @@
 //! Debug-only preview registry, in the spirit of SwiftUI/Compose `#Preview`.
-//! Themes call `ditto::preview!` next to their own code to register a
+//! Themes call `lipslap::preview!` next to their own code to register a
 //! sample payload; nothing here exists in a release build.
 use crate::overlay::OverlaySpec;
 use crate::template::Registry;

@@ -6,11 +6,12 @@ use skia_safe::{
 const LAYOUT_MAX_WIDTH: f32 = 100_000.0;
 
 fn parse_hex(hex: &str) -> (i32, i32, i32) {
-    let hex = hex.trim_start_matches('#');
-    let r = i32::from_str_radix(&hex[0..2], 16).unwrap_or(0);
-    let g = i32::from_str_radix(&hex[2..4], 16).unwrap_or(0);
-    let b = i32::from_str_radix(&hex[4..6], 16).unwrap_or(0);
-    (r, g, b)
+    let digits: Vec<i32> = hex.trim_start_matches('#').chars().map(|c| c.to_digit(16).unwrap_or(0) as i32).collect();
+    match digits[..] {
+        [r, g, b] => (r * 17, g * 17, b * 17),
+        [r1, r2, g1, g2, b1, b2, ..] => (r1 * 16 + r2, g1 * 16 + g2, b1 * 16 + b2),
+        _ => (0, 0, 0),
+    }
 }
 
 pub fn color(hex: &str) -> Color {

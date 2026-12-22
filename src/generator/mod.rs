@@ -46,10 +46,11 @@ pub async fn generate(
     client: &reqwest::Client,
     mut data: GenerateData,
 ) -> anyhow::Result<GenerateOutcome> {
-    let id = data
-        .id
-        .take()
-        .unwrap_or_else(|| format!("{:x}{:x}", rand_u64(), rand_u64()));
+    let id = data.id.take().unwrap_or_else(random_id);
+    // the id becomes a file name, so it must not be able to point outside the results folder.
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        anyhow::bail!("Invalid id");
+    }
 
     let template = registry
         .get(&data.theme)
@@ -83,14 +84,12 @@ pub async fn generate(
     })
 }
 
-fn rand_u64() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    (nanos as u64) ^ (std::process::id() as u64)
+pub(crate) fn random_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+
+    // the standard library seeds every RandomState from the system's random source.
+    let random = || RandomState::new().hash_one(0);
+    format!("{:016x}{:016x}", random(), random())
 }
 
 async fn render_image(

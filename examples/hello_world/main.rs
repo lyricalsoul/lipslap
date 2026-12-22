@@ -1,9 +1,9 @@
-//! The simplest possible ditto server: one theme, no input data.
+//! The simplest possible lipslap server: one theme, no input data.
 //!   curl -X POST localhost:4444/generate -H 'content-type: application/json' \
 //!     -d '{"theme":"hello_world","data":{}}'
 use async_trait::async_trait;
-use ditto::toolbox::{color, paint};
-use ditto::{GenerateData, Registry, ServeOptions, Template};
+use lipslap::toolbox::{color, paint};
+use lipslap::{GenerateData, Registry, ServeOptions, Template};
 
 struct HelloWorldTemplate;
 
@@ -17,10 +17,10 @@ impl Template for HelloWorldTemplate {
         400
     }
 
-    async fn draw(&self, _client: &reqwest::Client, _meta: &GenerateData) -> anyhow::Result<ditto::Draw> {
+    async fn draw(&self, _client: &reqwest::Client, _meta: &GenerateData) -> anyhow::Result<lipslap::Draw> {
         Ok(Box::new(move |canvas| {
             canvas.draw_color(color("#1e1b4b"), skia_safe::BlendMode::Src);
-            let font = ditto::fonts::fallback(48.0);
+            let font = lipslap::fonts::fallback(48.0);
             canvas.draw_str("Hello, world!", (60.0, 220.0), &font, &paint(color("#f5f5f5")));
         }))
     }
@@ -29,5 +29,5 @@ impl Template for HelloWorldTemplate {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let registry = Registry::new().register("hello_world", HelloWorldTemplate);
-    ditto::serve(registry, ServeOptions::from_env()).await
+    lipslap::serve(registry, ServeOptions::from_env()).await
 }

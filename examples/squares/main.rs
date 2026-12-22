@@ -3,8 +3,8 @@
 //!   curl -X POST localhost:4444/generate -H 'content-type: application/json' \
 //!     -d '{"theme":"squares","data":{}}'
 use async_trait::async_trait;
-use ditto::toolbox::{color, draw_rounded_rect, paint};
-use ditto::{GenerateData, Registry, ServeOptions, Template};
+use lipslap::toolbox::{color, draw_rounded_rect, paint};
+use lipslap::{GenerateData, Registry, ServeOptions, Template};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -32,7 +32,7 @@ impl Template for SquaresTemplate {
         150
     }
 
-    async fn draw(&self, _client: &reqwest::Client, meta: &GenerateData) -> anyhow::Result<ditto::Draw> {
+    async fn draw(&self, _client: &reqwest::Client, meta: &GenerateData) -> anyhow::Result<lipslap::Draw> {
         let data: SquaresData = serde_json::from_value(meta.data.clone())?;
         Ok(Box::new(move |canvas| {
             canvas.draw_color(color("#111827"), skia_safe::BlendMode::Src);
@@ -47,5 +47,5 @@ impl Template for SquaresTemplate {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let registry = Registry::new().register("squares", SquaresTemplate);
-    ditto::serve(registry, ServeOptions::from_env()).await
+    lipslap::serve(registry, ServeOptions::from_env()).await
 }
