@@ -1,8 +1,22 @@
 use crate::generator::OutputFormat;
-use crate::types::GenerateData;
+use crate::overlay::OverlaySpec;
 use async_trait::async_trait;
+use serde::Deserialize;
 use skia_safe::Canvas;
 use std::collections::HashMap;
+
+/// One request: which theme to draw, and with what.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GenerateData {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub theme: String,
+
+    #[serde(default)]
+    pub overlays: Vec<OverlaySpec>,
+    pub data: serde_json::Value,
+}
 
 /// What `Template::draw` hands back: a closure that draws onto the canvas,
 /// boxed so it can cross onto lipslap's blocking render pool.

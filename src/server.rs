@@ -1,5 +1,4 @@
-use crate::template::Registry;
-use crate::types::GenerateData;
+use crate::template::{GenerateData, Registry};
 use serde::Serialize;
 use serde_json::json;
 use std::convert::Infallible;

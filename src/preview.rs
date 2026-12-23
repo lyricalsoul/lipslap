@@ -2,8 +2,7 @@
 //! Themes call `lipslap::preview!` next to their own code to register a
 //! sample payload; nothing here exists in a release build.
 use crate::overlay::OverlaySpec;
-use crate::template::Registry;
-use crate::types::GenerateData;
+use crate::template::{GenerateData, Registry};
 use std::convert::Infallible;
 use std::sync::Arc;
 use warp::{Filter, Rejection};
