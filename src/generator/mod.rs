@@ -1,6 +1,7 @@
 mod image;
 #[cfg(target_os = "linux")]
 mod jpeg;
+mod x264;
 
 pub use image::OutputFormat;
 
