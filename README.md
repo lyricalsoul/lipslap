@@ -1,7 +1,7 @@
 <img src=".github/icon.png" alt="lipslap icon" width="64" align="left">
 
 <h1>lipslap</h1>
-<p>2D image generation service compatible with <a href="https://github.com/musicorum-app/ditto">ditto</a>.</p>
+<p>2D image generation service compatible with <a href="https://github.com/musicorum-app/ditto">ditto</a>. Used in production by <a href="https://github.com/lyricalsoul/opengirae">giraê</a>.</p>
 
 <br clear="left">
 
@@ -42,3 +42,8 @@ async fn main() -> anyhow::Result<()> {
 }
 
 ```
+
+You can easily test your templates using the built-in test viewer.
+![prev1](.github/prev1.png)
+The test viewer shows you total generation time and how long each step took.
+![prev2](.github/prev2.png)
