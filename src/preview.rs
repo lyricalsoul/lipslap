@@ -88,6 +88,15 @@ fn trace_waterfall(trace: &[crate::logging::TraceEntry]) -> String {
     format!("<div class=\"trace\">{rows}</div>")
 }
 
+/// Browsers only start a video on their own when it is muted; a click turns the sound on.
+fn media_tag(extension: &str) -> &'static str {
+    if extension == "mp4" {
+        r#"<video id="preview-img" src="/results/{{id}}.{{ext}}" autoplay muted loop playsinline title="click for sound" onclick="this.muted = !this.muted"></video>"#
+    } else {
+        r#"<img id="preview-img" src="/results/{{id}}.{{ext}}" alt="preview" onclick="this.classList.toggle('zoomed')">"#
+    }
+}
+
 fn index_page() -> String {
     let items = all()
         .iter()
@@ -125,7 +134,8 @@ pub fn routes(
             };
 
             let data = GenerateData {
-                id: None,
+                // not left to the generator, which would reuse a video it already made: a reload should render again.
+                id: Some(crate::generator::random_id()),
                 theme: preview.theme.to_string(),
                 overlays: (preview.overlays)(),
                 data: (preview.data)(),
@@ -135,6 +145,7 @@ pub fn routes(
 
             let html = match result {
                 Ok(outcome) => VIEWER_HTML
+                    .replace("{{media}}", media_tag(outcome.extension))
                     .replace("{{testName}}", preview.name)
                     .replace("{{id}}", &outcome.id)
                     .replace("{{ext}}", outcome.extension)

@@ -25,7 +25,7 @@
         {{trace}}
     </div>
     <div class="viewer">
-        <img id="preview-img" src="/results/{{id}}.{{ext}}" alt="preview" onclick="this.classList.toggle('zoomed')">
+        {{media}}
         <div id="coord-badge" class="coord-badge"></div>
     </div>
     <script>
@@ -35,8 +35,8 @@
         const badge = document.getElementById('coord-badge');
         img.addEventListener('mousemove', (e) => {
             const rect = img.getBoundingClientRect();
-            const x = Math.round((e.clientX - rect.left) * (img.naturalWidth / rect.width));
-            const y = Math.round((e.clientY - rect.top) * (img.naturalHeight / rect.height));
+            const x = Math.round((e.clientX - rect.left) * ((img.naturalWidth || img.videoWidth) / rect.width));
+            const y = Math.round((e.clientY - rect.top) * ((img.naturalHeight || img.videoHeight) / rect.height));
             badge.textContent = `${x}, ${y}`;
             badge.style.left = `${e.clientX + 14}px`;
             badge.style.top = `${e.clientY + 14}px`;

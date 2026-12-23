@@ -98,7 +98,7 @@ button:hover { background: #263042; border-color: #4b5563; }
         #0f1520;
 }
 .viewer:has(img.zoomed) { align-items: flex-start; justify-content: flex-start; }
-.viewer img {
+.viewer img, .viewer video {
     max-width: min(560px, 100%);
     max-height: min(560px, 100%);
     width: auto;

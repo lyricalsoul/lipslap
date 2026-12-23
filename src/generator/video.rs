@@ -3,6 +3,7 @@
 use super::x264::Encoder;
 use crate::ffmpeg::{self, TempFile};
 use crate::imaging::{cached_file, fetch, once, save_file};
+use crate::logging::timed_async;
 use crate::template::{Clip, Cover};
 use sha1::{Digest, Sha1};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc};
 
+const SCOPE: &str = "generator.video";
 pub const EXTENSION: &str = "mp4";
 const FPS: u32 = 24;
 /// When only the song plays there is nothing to see moving, but players still expect frames.
@@ -29,13 +31,17 @@ pub async fn render(client: &reqwest::Client, clip: &Clip, width: usize, height:
             prepare(client, &cover.url, "clip.mp4", region.filter(cover)).await
         };
         let song = async { prepare(client, clip.audio_url.as_deref()?, "m4a", String::new()).await };
-        let (cover, song) = tokio::join!(cover, song);
+        let (cover, song) = tokio::join!(
+            timed_async(SCOPE, "prepare cover", cover),
+            timed_async(SCOPE, "prepare song", song)
+        );
         anyhow::ensure!(cover.is_some() || song.is_some(), "neither the cover nor the song could be used");
 
         let moving = clip.cover.clone().zip(region).zip(cover).map(|((c, r), file)| (c, r, file));
         let fps = if moving.is_some() { FPS } else { STILL_FPS };
-        let (stream, frames) = encode_loop(moving, fps, width, height, pixels).await?;
-        finish(stream, frames, fps, song.as_deref()).await
+        let encoding = encode_loop(moving, fps, width, height, pixels);
+        let (stream, frames) = timed_async(SCOPE, "encode frames", encoding).await?;
+        timed_async(SCOPE, "write mp4", finish(stream, frames, fps, song.as_deref())).await
     })
     .await
     .map_err(|_| anyhow::anyhow!("the video took too long"))?
