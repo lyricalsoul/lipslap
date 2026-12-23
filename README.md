@@ -1,11 +1,10 @@
-<img src=".github/icon.png" alt="lipslap icon" width="64" align="left" hspace="16">
+<img src=".github/icon.png" alt="lipslap icon" width="64" align="left">
 
-<h3>lipslap</h3>
-<p>2D image generation service<br>compatible with <a href="https://github.com/musicorum-app/ditto">ditto</a>.</p>
+<h1>lipslap</h1>
+<p>2D image generation service compatible with <a href="https://github.com/musicorum-app/ditto">ditto</a>.</p>
+
 <br clear="left">
 
----
-<br clear="left">
 
 lipslap provides the following enhancements compared to the original ditto service:
 - Improved performance by leveraging Rust and direct bindings to Skia
