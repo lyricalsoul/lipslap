@@ -33,21 +33,34 @@ impl OutputFormat {
     }
 }
 
+/// Returns the encoded image and, with `keep_pixels`, its RGBA pixels.
 pub(super) async fn render_image(
     width: i32,
     height: i32,
     format: OutputFormat,
+    keep_pixels: bool,
     draw: impl FnOnce(&Canvas) + Send + 'static,
-) -> anyhow::Result<Vec<u8>> {
+) -> anyhow::Result<(Vec<u8>, Option<Vec<u8>>)> {
     let trace_ctx = crate::logging::capture_trace_context();
-    let bytes = tokio::task::spawn_blocking(move || {
-        crate::logging::with_trace_context(trace_ctx, || render_image_sync(width, height, format, draw))
+    tokio::task::spawn_blocking(move || {
+        crate::logging::with_trace_context(trace_ctx, || {
+            let mut surface = draw_surface(width, height, draw)?;
+            let pixels = keep_pixels.then(|| read_pixels(&mut surface)).transpose()?;
+            Ok((encode(&mut surface, format)?, pixels))
+        })
     })
-    .await??;
-    Ok(bytes)
+    .await?
 }
 
-fn render_image_sync(width: i32, height: i32, format: OutputFormat, draw: impl FnOnce(&Canvas)) -> anyhow::Result<Vec<u8>> {
+/// The surface's pixels without gaps between the rows.
+pub(super) fn read_pixels(surface: &mut skia_safe::Surface) -> anyhow::Result<Vec<u8>> {
+    let info = surface.image_info();
+    let mut pixels = vec![0; info.compute_min_byte_size()];
+    anyhow::ensure!(surface.read_pixels(&info, &mut pixels, info.min_row_bytes(), (0, 0)), "failed to read pixels");
+    Ok(pixels)
+}
+
+pub(super) fn draw_surface(width: i32, height: i32, draw: impl FnOnce(&Canvas)) -> anyhow::Result<skia_safe::Surface> {
     let info = skia_safe::ImageInfo::new(
         skia_safe::ISize::new(width, height),
         skia_safe::ColorType::RGBA8888,
@@ -58,12 +71,15 @@ fn render_image_sync(width: i32, height: i32, format: OutputFormat, draw: impl F
         .ok_or_else(|| anyhow::anyhow!("failed to allocate surface"))?;
 
     crate::logging::timed("generator.render_image", "draw", || draw(surface.canvas()));
+    Ok(surface)
+}
 
+fn encode(surface: &mut skia_safe::Surface, format: OutputFormat) -> anyhow::Result<Vec<u8>> {
     let snapshot = surface.image_snapshot();
     let (encoded_format, quality) = format.into_skia();
     #[cfg(target_os = "linux")]
     if let OutputFormat::Jpeg { quality } = format {
-        return crate::logging::timed("generator.render_image", "encode", || super::jpeg::encode(&mut surface, quality));
+        return crate::logging::timed("generator.render_image", "encode", || super::jpeg::encode(surface, quality));
     }
     let encoded = crate::logging::timed("generator.render_image", "encode", || {
         skia_safe::encode::image(None, &snapshot, encoded_format, quality)

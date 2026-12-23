@@ -28,7 +28,7 @@ unsafe extern "C" {
     fn tjDestroy(handle: *mut c_void) -> c_int;
 }
 
-/// `surface` must be RGBA8888, which is what `render_image_sync` draws on.
+/// `surface` must be RGBA8888, which is what `draw_surface` makes.
 pub fn encode(surface: &mut skia_safe::Surface, quality: u8) -> anyhow::Result<Vec<u8>> {
     let pixmap = surface.peek_pixels().ok_or_else(|| anyhow::anyhow!("failed to read pixels"))?;
     anyhow::ensure!(pixmap.color_type() == skia_safe::ColorType::RGBA8888, "unexpected pixel format");

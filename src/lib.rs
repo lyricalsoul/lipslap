@@ -17,4 +17,4 @@ pub use inventory;
 pub use generator::OutputFormat;
 pub use overlay::{apply_overlays, OverlaySpec};
 pub use server::{serve, ServeOptions};
-pub use template::{Draw, GenerateData, Registry, Template};
+pub use template::{Clip, Cover, Draw, GenerateData, Registry, Template};

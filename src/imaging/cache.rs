@@ -44,8 +44,30 @@ pub async fn save_image(id: &str, x: u32, y: u32, image: &[u8]) -> std::io::Resu
     write_atomic(&cache_dir().join(format!("{}.jpg", hashed_image_url(id, x, y))), image).await
 }
 
+/// Where `name` is cached, if it is. Counts as a use, so the cleanup leaves it alone.
+pub(crate) async fn cached_file(name: &str) -> Option<PathBuf> {
+    let path = cache_dir().join(name);
+    touch(&path).await.then_some(path)
+}
+
+pub(crate) async fn save_file(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(cache_dir()).await?;
+    let path = cache_dir().join(name);
+    write_atomic(&path, bytes).await?;
+    Ok(path)
+}
+
+/// Marks a file as just used. False if there is no such file.
+pub(crate) async fn touch(path: &Path) -> bool {
+    let Ok(file) = fs::File::options().append(true).open(path).await else {
+        return false;
+    };
+    let _ = file.into_std().await.set_modified(SystemTime::now());
+    true
+}
+
 /// Writes to a temporary name first, so nobody can read a half-written file.
-async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", crate::generator::random_id()));
     fs::write(&tmp, bytes).await?;
     fs::rename(&tmp, path).await

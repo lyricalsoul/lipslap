@@ -7,7 +7,9 @@ pub use cache::{
     cache_dir, clear_cache, create_directories, generation_cache_dir, get_image_from_disk, hashed_image_url,
     is_image_cached, save_image,
 };
+pub(crate) use cache::{cached_file, save_file, touch, write_atomic};
 pub use download::download_image;
+pub(crate) use download::{fetch, once};
 pub use resize::{average_luminance, resize_cover_jpeg};
 
 use tokio::fs;
@@ -22,7 +24,7 @@ pub async fn load_image(
     let bytes = if let Some(cached) = get_image_from_disk(url, x, y).await {
         cached
     } else {
-        download::download_image_once(client, url, x, y, high_quality).await?
+        once(hashed_image_url(url, x, y), download_image(client, url, x, y, high_quality)).await?
     };
 
     skia_safe::images::deferred_from_encoded_data(skia_safe::Data::new_copy(&bytes), None)
