@@ -16,8 +16,9 @@ x264_t *lipslap_x264_open(int width, int height, int fps) {
     p.i_log_level = X264_LOG_ERROR;
     p.b_annexb = 1;
     p.b_repeat_headers = 1;
-    p.rc.i_rc_method = X264_RC_CRF;
-    p.rc.f_rf_constant = 21;
+    // not crf: that analyses a smaller copy of every whole frame, a third of the time spent here.
+    p.rc.i_rc_method = X264_RC_CQP;
+    p.rc.i_qp_constant = 18;
     // one frame in, one frame out: nothing is looked at ahead of time.
     p.rc.i_lookahead = 0;
     p.i_sync_lookahead = 0;

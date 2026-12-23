@@ -126,6 +126,9 @@ async fn prepare(client: &reqwest::Client, url: &str, extension: &'static str, f
             args.extend(["-map", "0:v:0", "-vf", &filter, "-c:v", "libx264", "-preset", "superfast", "-crf", "14"]);
         }
         args.push(output.path());
+        // shrinking a cover uses every processor it can get, so one at a time. Songs are only copied.
+        static COVERS: Semaphore = Semaphore::const_new(1);
+        let _permit = if filter.is_empty() { None } else { Some(COVERS.acquire().await?) };
         ffmpeg::run(&args, Vec::new(), PREPARE_LIMIT).await?;
         save_file(&target, &tokio::fs::read(output.path()).await?).await?;
         Ok(Vec::new())
