@@ -1,7 +1,7 @@
-//! JPEG output through the system's libjpeg-turbo (`libturbojpeg0-dev` to build, `libturbojpeg0` to run).
-//! Skia's prebuilt x86 library has its JPEG code without SIMD, and always makes an extra pass to save
-//! a few percent of file size; this takes about a third of the time. Linked dynamically because
-//! Skia contains its own copy of the same functions.
+//! JPEG through libjpeg-turbo (`libturbojpeg0-dev` to build, `libturbojpeg0` to run).
+//! About 3x faster than Skia's, which is built without SIMD on x86 and does an extra
+//! pass to save a few percent of file size. We link it dynamically because Skia
+//! bundles the same functions and the names would clash.
 use std::ffi::{c_int, c_uchar, c_ulong, c_void};
 
 const TJPF_RGBX: c_int = 2;
@@ -28,15 +28,15 @@ unsafe extern "C" {
     fn tjDestroy(handle: *mut c_void) -> c_int;
 }
 
-/// `surface` must be RGBA8888, which is what `draw_surface` makes.
+/// The surface must be RGBA8888. `draw_surface` always makes those.
 pub fn encode(surface: &mut skia_safe::Surface, quality: u8) -> anyhow::Result<Vec<u8>> {
     let pixmap = surface.peek_pixels().ok_or_else(|| anyhow::anyhow!("failed to read pixels"))?;
     anyhow::ensure!(pixmap.color_type() == skia_safe::ColorType::RGBA8888, "unexpected pixel format");
 
     let mut jpeg = std::ptr::null_mut();
     let mut size = 0;
-    // safety: the pixmap borrows the surface, so its pixels outlive the call; the library allocates
-    // `jpeg`, which is copied before it is freed.
+    // safety: the pixmap borrows the surface, so the pixels stay valid during the call.
+    // the library allocates `jpeg` and we copy it before freeing it
     unsafe {
         let handle = tjInitCompress();
         anyhow::ensure!(!handle.is_null(), "failed to start the jpeg encoder");

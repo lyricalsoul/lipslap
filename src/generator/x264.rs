@@ -1,4 +1,4 @@
-//! H.264 output through libx264, for pictures where only a small part moves.
+//! H.264 encoding with libx264, tuned for pictures that are mostly still.
 use std::ffi::{c_int, c_void};
 
 unsafe extern "C" {
@@ -23,26 +23,26 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// Both sides must be even: the color planes have half the size.
+    /// Width and height must be even, the color planes are half the size.
     pub fn new(width: usize, height: usize, fps: u32) -> anyhow::Result<Self> {
         let valid = |side: usize| side > 0 && side <= 4096 && side.is_multiple_of(2);
         anyhow::ensure!(valid(width) && valid(height), "cannot encode a {width}x{height} video");
-        // safety: plain numbers in, and the result is checked.
+        // safety: we only pass numbers, and check the result
         let handle = unsafe { lipslap_x264_open(width as c_int, height as c_int, fps as c_int) };
         anyhow::ensure!(!handle.is_null(), "failed to start the video encoder");
         Ok(Self { handle, width, height, frames: 0 })
     }
 
-    /// Encodes one frame and returns its part of the stream. `unchanged` has one byte for each 16x16 block,
-    /// row by row: 1 where the picture is the same as in the previous frame, which saves looking at it.
+    /// Encodes a frame and returns its bytes. `unchanged` has a byte per 16x16 block, row by row.
+    /// Set it to 1 where nothing changed since the last frame and x264 skips it.
     pub fn encode(&mut self, i420: &[u8], unchanged: Option<&[u8]>) -> anyhow::Result<&[u8]> {
         anyhow::ensure!(i420.len() == self.width * self.height * 3 / 2, "wrong frame size");
         if let Some(map) = unchanged {
             anyhow::ensure!(map.len() == self.width.div_ceil(16) * self.height.div_ceil(16), "wrong block map size");
         }
         let mut out = std::ptr::null();
-        // safety: the sizes were checked above, the encoder copies the frame and is done with the map when it
-        // returns, and `out` lives until the next call, which needs `&mut self`.
+        // safety: we checked the sizes above. x264 copies the frame, and doesn't keep the map.
+        // `out` is valid until the next call, which needs `&mut self`
         unsafe {
             let size = lipslap_x264_encode(
                 self.handle,
@@ -62,7 +62,7 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // safety: opened in `new` and closed only here.
+        // safety: `new` opened it and nothing else closes it
         unsafe { lipslap_x264_close(self.handle) }
     }
 }
@@ -74,7 +74,7 @@ mod tests {
     const W: usize = 320;
     const H: usize = 208;
 
-    // a gradient with a white 32x32 square that moves inside the top left 96x96.
+    // gradient with a white 32x32 square moving around the top left 96x96
     fn frame(n: usize) -> Vec<u8> {
         let mut data: Vec<u8> = (0..H).flat_map(|y| (0..W).map(move |x| (40 + (x + y) / 4) as u8)).collect();
         data.resize(W * H * 3 / 2, 128);
@@ -114,9 +114,9 @@ mod tests {
             let source = frame(n);
             let wrong = (0..W * H).filter(|&i| picture[i].abs_diff(source[i]) > 24).count();
             assert!(wrong < 60, "frame {n} has {wrong} wrong pixels");
-            // 8 pixels in: the filter that smooths block edges may touch the border.
+            // skip 8 pixels, deblocking can touch the edge
             let still = |p: &[u8]| (104..H).flat_map(|y| p[y * W..][..W].to_vec()).collect::<Vec<_>>();
-            // it may be refined by a step or two at first, which no one can see, but must not drift.
+            // x264 may refine it slightly in the first frames, but after that it can't drift
             let change = still(picture).iter().zip(still(&decoded[if n < 20 { 0 } else { 20 }])).map(|(a, b)| a.abs_diff(b)).max().unwrap();
             assert!(change == 0 && n >= 20 || change <= 3 && n < 20, "the still part changed by {change} in frame {n}");
         }

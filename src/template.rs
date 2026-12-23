@@ -5,7 +5,7 @@ use serde::Deserialize;
 use skia_safe::Canvas;
 use std::collections::HashMap;
 
-/// One request: which theme to draw, and with what.
+/// The body of a `/generate` request.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GenerateData {
@@ -18,57 +18,51 @@ pub struct GenerateData {
     pub data: serde_json::Value,
 }
 
-/// What `Template::draw` hands back: a closure that draws onto the canvas,
-/// boxed so it can cross onto lipslap's blocking render pool.
+/// Draws the theme. Boxed because it runs on the blocking pool.
 pub type Draw = Box<dyn FnOnce(&Canvas) + Send>;
 
-/// What turns a theme's picture into a video: a cover that moves, a song, or both. If it cannot be made in
-/// time, the picture is used instead, so the theme draws it complete, with a still cover in place.
+/// Turns the picture into a video, with a moving cover, a song or both.
+/// Draw the still cover in `draw` anyway: if the video fails or takes too long, we send the picture.
 #[derive(Debug, Clone)]
 pub struct Clip {
     pub cover: Option<Cover>,
     pub audio_url: Option<String>,
 }
 
-/// A square video drawn over the picture, looping.
+/// A square video that loops on top of the picture.
 #[derive(Debug, Clone)]
 pub struct Cover {
     pub url: String,
     pub center: (f32, f32),
     pub size: f32,
-    /// Of its rounded corners.
+    /// Corner radius.
     pub radius: f32,
     /// Clockwise.
     pub degrees: f32,
 }
 
-/// A theme a consumer registers with lipslap. A theme only draws — `lipslap`
-/// owns surface allocation, runs the draw off the async runtime, applies any
-/// requested overlays, and encodes the result according to `output_format()`.
+/// A theme. It only has to draw, lipslap takes care of the surface, overlays and encoding.
 #[async_trait]
 pub trait Template: Send + Sync {
     fn width(&self) -> i32;
     fn height(&self) -> i32;
 
-    /// Output format and quality for this theme's images. Defaults to JPEG,
-    /// quality 96.
+    /// JPEG at quality 96 by default.
     fn output_format(&self) -> OutputFormat {
         OutputFormat::default()
     }
 
-    /// Fetches whatever assets this theme needs, then returns a closure that
-    /// draws them onto the canvas. `meta.data` holds this theme's own
-    /// (yet-undeserialized) payload.
+    /// Loads whatever the theme needs and returns the closure that draws it.
+    /// The request's payload is in `meta.data`.
     async fn draw(&self, client: &reqwest::Client, meta: &GenerateData) -> anyhow::Result<Draw>;
 
-    /// The video to make out of this request's picture, if any.
+    /// Return a clip to get a video for this request.
     async fn clip(&self, _meta: &GenerateData) -> anyhow::Result<Option<Clip>> {
         Ok(None)
     }
 }
 
-/// The set of themes a lipslap-based server exposes. Consumers build one with
-/// `Registry::new().register("name", MyTemplate)` and hand it to `serve`.
+/// The themes a server offers.
 #[derive(Default)]
 pub struct Registry {
     templates: HashMap<String, Box<dyn Template>>,

@@ -1,4 +1,4 @@
-// In C because x264_param_t changes between versions: only the installed header knows its layout.
+// This is in C because x264_param_t changes between versions, so we need the real header.
 #include <stdint.h>
 #include <stddef.h>
 #include <x264.h>
@@ -16,10 +16,10 @@ x264_t *lipslap_x264_open(int width, int height, int fps) {
     p.i_log_level = X264_LOG_ERROR;
     p.b_annexb = 1;
     p.b_repeat_headers = 1;
-    // not crf: that analyses a smaller copy of every whole frame, a third of the time spent here.
+    // crf would analyse a small copy of every full frame, which took a third of the encoding time
     p.rc.i_rc_method = X264_RC_CQP;
     p.rc.i_qp_constant = 18;
-    // one frame in, one frame out: nothing is looked at ahead of time.
+    // no lookahead, so every frame we put in comes right back out
     p.rc.i_lookahead = 0;
     p.i_sync_lookahead = 0;
     p.rc.b_mb_tree = 0;
@@ -34,7 +34,7 @@ x264_t *lipslap_x264_open(int width, int height, int fps) {
     return x264_encoder_open(&p);
 }
 
-// Returns the size of the encoded frame, which stays valid until the next call. Negative on failure.
+// Returns the frame size, or a negative number on error. `out` is valid until the next call.
 int lipslap_x264_encode(x264_t *encoder, const uint8_t *i420, int width, int height, int64_t index,
                         const uint8_t *unchanged, const uint8_t **out) {
     x264_picture_t in, encoded;

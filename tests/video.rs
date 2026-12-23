@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 const W: i32 = 400;
 const H: i32 = 320;
 
-/// Red, with the cover at (300, 100). `data` holds the cover and audio URLs, plus anything that changes the request.
+/// Red background, cover at (300, 100). `data` has the cover and audio URLs.
 struct Poster;
 
 #[async_trait]
@@ -47,14 +47,14 @@ fn ffmpeg(args: &[&str]) {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// Serves `<name>` or `<name>?anything`, so each test can use its own, uncached URL.
+/// Serves the fixtures. Add `?anything` to a name to get a URL that isn't cached yet.
 static FIXTURES: LazyLock<Fixtures> = LazyLock::new(|| {
     use std::io::{Read, Write};
     let dir = std::env::temp_dir().join(format!("lipslap-video-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     unsafe { std::env::set_var("CACHE_DIR", dir.join("cache")) };
     let path = |name: &str| dir.join(name).to_str().unwrap().to_owned();
-    // one second of blue, then one of green.
+    // a second of blue, then a second of green
     ffmpeg(&[
         "-f", "lavfi", "-i", "color=blue:s=200x200:r=30:d=1", "-f", "lavfi", "-i", "color=lime:s=200x200:r=30:d=1",
         "-filter_complex", "concat,scale=out_color_matrix=bt709,format=yuv420p", "-colorspace", "bt709", &path("cover.mp4"),
@@ -94,7 +94,7 @@ fn url(name: &str) -> String {
     format!("{}/{name}", FIXTURES.url)
 }
 
-/// Generates the poster and returns the name of the file.
+/// Returns the file name.
 async fn poster(cover: Option<&str>, audio: Option<&str>, note: &str) -> String {
     let data = serde_json::json!({ "cover": cover.map(url), "audio": audio.map(url), "note": note });
     imaging::create_directories().await.unwrap();
@@ -108,7 +108,7 @@ fn file(name: &str) -> String {
     imaging::generation_cache_dir().join(name).to_str().unwrap().to_owned()
 }
 
-/// Each stream's type and length in seconds.
+/// Type and duration of each stream.
 fn streams(name: &str) -> Vec<(String, f32)> {
     let out = Command::new("ffprobe")
         .args(["-v", "error", "-show_entries", "stream=codec_type,duration", "-of", "csv=p=0", &file(name)])
@@ -158,7 +158,7 @@ async fn the_cover_moves_and_loops_for_as_long_as_the_song() {
     for (seconds, color) in [(0.5, BLUE), (1.5, GREEN), (2.5, BLUE), (3.5, GREEN)] {
         let frame = Frame::at(&name, seconds);
         frame.assert((300, 100), color);
-        // the tilted square's sides are covered, its rounded corners are not.
+        // the cover reaches its tilted sides but not the rounded corners
         for inside in [(254, 105), (346, 95), (296, 54), (304, 146)] {
             frame.assert(inside, color);
         }
@@ -209,7 +209,7 @@ async fn the_same_request_is_only_rendered_once() {
     assert_eq!(poster(Some("cover.mp4?g"), None, "").await, first);
     assert_eq!(std::fs::read(file(&first)).unwrap(), b"already there", "it was rendered again ({modified} bytes)");
 
-    // another profile with the same album: a new video, but the cover is not downloaded again.
+    // different profile, same album: new video, no second download
     assert_ne!(poster(Some("cover.mp4?g"), None, "changed").await, first);
     assert_eq!(FIXTURES.hits.lock().unwrap()["cover.mp4?g"], 1);
 }

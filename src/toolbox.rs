@@ -110,7 +110,7 @@ pub fn duotone_filter(colors: &[&str]) -> ColorFilter {
     let palette = skia_safe::color_filters::table_argb(None, Some(&r_table), Some(&g_table), Some(&b_table))
         .expect("table color filter");
 
-    // reduces every pixel to its average-brightness gray value first
+    // grayscale first
     let grayscale = color_filters_matrix_average();
 
     skia_safe::color_filters::compose(palette, grayscale).expect("compose color filter")
@@ -151,8 +151,7 @@ pub fn measure_text(font: &Font, text: &str) -> f32 {
     font.measure_str(text, None).0
 }
 
-/// A font family + size, bundled since every text-drawing helper here needs
-/// both together.
+/// Font family and size.
 #[derive(Clone, Copy)]
 pub struct TextStyle<'a> {
     pub family: &'a str,
@@ -198,7 +197,7 @@ pub fn draw_str_with_shadow(canvas: &Canvas, text: &str, pos: Point, style: Text
     paragraph.paint(canvas, Point::new(pos.x, pos.y - baseline));
 }
 
-/// The style at the largest size that fits `max_width`, and the text's width at that size.
+/// Shrinks the font until the text fits `max_width`. Returns the final width too.
 fn shrink_to_fit<'a>(mut style: TextStyle<'a>, text: &str, max_width: f32) -> (TextStyle<'a>, f32) {
     let mut width = measure_text_style(style, text);
     while width > max_width && style.size > 1.0 {
@@ -228,7 +227,7 @@ pub fn write_text_centralized_considering(
 }
 
 pub fn readable_number(n: f64) -> String {
-    // the limits sit where one decimal would round up to 1000.0 of the smaller unit.
+    // 999_950 because 999_999 would print as "1000.0k"
     if n < 1000.0 {
         format!("{n}")
     } else if n < 999_950.0 {

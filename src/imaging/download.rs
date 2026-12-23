@@ -13,16 +13,16 @@ fn is_mp4(url: &str, content_type: Option<&str>) -> bool {
 }
 
 async fn extract_first_frame(video: &[u8]) -> anyhow::Result<Vec<u8>> {
-    // a file, not a pipe: an mp4 may keep its index at the end.
+    // has to be a file, the mp4 index can be at the end
     let tmp = crate::ffmpeg::TempFile::new("mp4", video).await?;
     let args = ["-i", tmp.path(), "-frames:v", "1", "-f", "image2", "-vcodec", "png", "pipe:1"];
     crate::ffmpeg::run(&args, Vec::new(), Duration::from_secs(10)).await
 }
 
-/// Downloads a file, returning its content type as well.
+/// Returns the body and its content type.
 pub(crate) async fn fetch(client: &reqwest::Client, url: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
     let mut response = client.get(url).send().await;
-    // one quick retry, or a single hiccup would lose the whole image. Not after a timeout: the caller is out of time too.
+    // retry once, except on timeouts: by then the caller has run out of time too
     if response.as_ref().map_or_else(|e| !e.is_timeout(), |r| r.status().is_server_error()) {
         response = client.get(url).send().await;
     }
@@ -59,7 +59,7 @@ pub async fn download_image(
         bytes
     };
 
-    // decoding and scaling takes tens of milliseconds, too long to hold up the async runtime. One per cpu, since more only compete.
+    // resizing takes tens of ms, too long for the async runtime. more than one per cpu doesn't help
     static RESIZES: LazyLock<Semaphore> =
         LazyLock::new(|| Semaphore::new(std::thread::available_parallelism().map_or(2, |n| n.get())));
     let _permit = RESIZES.acquire().await?;
@@ -72,15 +72,15 @@ pub async fn download_image(
 
 type Shared = Arc<OnceCell<Result<Vec<u8>, String>>>;
 
-/// Runs `work`, unless the same `key` is already being worked on: then it waits for that result instead.
+/// Runs `work`, or waits for it if someone is already working on the same `key`.
 pub(crate) async fn once(key: String, work: impl Future<Output = anyhow::Result<Vec<u8>>>) -> anyhow::Result<Vec<u8>> {
     static RUNNING: LazyLock<Mutex<HashMap<String, Shared>>> = LazyLock::new(Default::default);
 
     let shared = RUNNING.lock().unwrap().entry(key.clone()).or_default().clone();
-    // if the request doing the work is dropped, one of those waiting takes over.
+    // if the request doing the work gets dropped, a waiting one takes over
     let result = shared.get_or_init(|| async { work.await.map_err(|e| e.to_string()) }).await.clone();
 
-    // forgotten once done: the disk cache has it now, and a failure deserves a new try.
+    // it's in the disk cache now. if it failed, let the next request try again
     let mut running = RUNNING.lock().unwrap();
     if running.get(&key).is_some_and(|current| Arc::ptr_eq(current, &shared)) {
         running.remove(&key);

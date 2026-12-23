@@ -84,8 +84,8 @@ pub fn collection() -> FontCollection {
     FONT_COLLECTION.with(|c| c.clone())
 }
 
-/// `primary`, then every other font: emoji first, then the ones with the same weight, so a missing
-/// letter does not show up much bolder or lighter than its neighbours.
+/// `primary` plus every other font as a fallback. Emoji go first, then fonts of the
+/// same weight, so a missing letter doesn't stand out next to the others.
 pub fn fallback_chain(primary: &str) -> Vec<String> {
     let weight = |name: &str| name.split_once(' ').map(|(_, weight)| weight.to_owned());
     let mut names: Vec<String> = FONTS

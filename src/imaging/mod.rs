@@ -1,4 +1,4 @@
-//! Loading images: from the disk cache when possible, otherwise downloaded and scaled.
+//! Image loading, with a disk cache.
 mod cache;
 mod download;
 mod resize;
@@ -32,13 +32,13 @@ pub async fn load_image(
 }
 
 pub async fn load_image_from_assets(path: &str, x: u32, y: u32) -> anyhow::Result<skia_safe::Image> {
-    // not cached on disk: that cache outlives a deploy, so a new version would keep drawing the old art.
+    // don't cache assets on disk: the cache survives deploys, so we'd keep drawing the old art
     let source = fs::read(format!("./assets/images/{path}")).await?;
     let bytes = resize_cover_jpeg(&source, x, y, true)
         .ok_or_else(|| anyhow::anyhow!("failed to decode/resize asset {path}"))?;
 
     skia_safe::images::deferred_from_encoded_data(skia_safe::Data::new_copy(&bytes), None)
-        // decoded once here, not again on every draw.
+        // decode now so we don't do it on every draw
         .and_then(|image| image.make_raster_image(None, skia_safe::image::CachingHint::Disallow))
         .ok_or_else(|| anyhow::anyhow!("failed to decode asset {path}"))
 }

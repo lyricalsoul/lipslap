@@ -1,5 +1,4 @@
-//! Fetches an image over HTTP and draws it, showing `imaging::load_image`
-//! used from a theme.
+//! Downloads an image and draws it with `imaging::load_image`.
 //!   curl -X POST localhost:4444/generate -H 'content-type: application/json' \
 //!     -d '{"theme":"image_from_url","data":{"url":"https://picsum.photos/500"}}'
 use async_trait::async_trait;

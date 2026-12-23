@@ -1,4 +1,4 @@
-//! The simplest possible lipslap server: one theme, no input data.
+//! The smallest lipslap server, a single theme with no input.
 //!   curl -X POST localhost:4444/generate -H 'content-type: application/json' \
 //!     -d '{"theme":"hello_world","data":{}}'
 use async_trait::async_trait;

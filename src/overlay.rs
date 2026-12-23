@@ -1,9 +1,7 @@
-//! A registry of named draw-time overlays, in the same spirit as `preview!`.
-//! Consumers register one with `lipslap::overlay!("name", |canvas, w, h, data| ...)`
-//! next to wherever makes sense in their own code, then request it per
-//! request via `GenerateData.overlays`. Unlike `preview!`, this isn't
-//! debug-only — overlays like a watermark or a confidentiality banner are a
-//! real runtime feature.
+//! Named overlays, drawn on top of a theme when a request asks for them in
+//! `overlays`. Register one from anywhere with
+//! `lipslap::overlay!("name", |canvas, w, h, data| ...)`.
+//! These also work in release builds, unlike previews.
 use serde::Deserialize;
 use skia_safe::Canvas;
 
@@ -14,8 +12,8 @@ pub struct Overlay {
 
 inventory::collect!(Overlay);
 
-/// An overlay request: just a name (`"grid"`), or a name plus arbitrary data
-/// the overlay itself interprets (`{"name": "duotone", "data": {"colors": [...]}}`).
+/// Either a name (`"grid"`) or a name with data for the overlay
+/// (`{"name": "duotone", "data": {"colors": [...]}}`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum OverlaySpec {
@@ -54,10 +52,8 @@ impl From<&str> for OverlaySpec {
     }
 }
 
-/// Registers a named overlay: `draw(canvas, width, height, data)` runs after
-/// the theme's own drawing, for any generation whose `overlays` list
-/// includes `name`. `data` is that request's overlay data, or `null` if none
-/// was given.
+/// Registers an overlay. `draw(canvas, width, height, data)` runs after the
+/// theme has drawn. `data` is null if the request didn't send any.
 #[macro_export]
 macro_rules! overlay {
     ($name:expr, $draw:expr) => {
@@ -67,9 +63,7 @@ macro_rules! overlay {
     };
 }
 
-/// Draws every overlay in `specs` found in the registry, in order. Unknown
-/// names are skipped rather than treated as an error, so a theme doesn't
-/// need to validate the list itself.
+/// Draws the requested overlays in order. Unknown names are ignored.
 pub fn apply_overlays(canvas: &Canvas, width: i32, height: i32, specs: &[OverlaySpec]) {
     for spec in specs {
         if let Some(overlay) = inventory::iter::<Overlay>().find(|o| o.name == spec.name()) {

@@ -30,8 +30,7 @@
         <div id="coord-badge" class="coord-badge"></div>
     </div>
     <script>
-        // cursor coordinates in image-space pixels, so they match the x/y a
-        // theme's draw() call would use, not CSS display pixels.
+        // show image pixels, not css pixels, so you can copy them into draw()
         const img = document.getElementById('preview-img');
         const badge = document.getElementById('coord-badge');
         img.addEventListener('mousemove', (e) => {
@@ -48,10 +47,7 @@
             if (badge.textContent) navigator.clipboard?.writeText(badge.textContent);
         });
 
-        // ponytail: dumb poll instead of websocket/SSE live-reload — cargo
-        // watch kills+restarts the whole process on rebuild, so /status
-        // briefly drops; reload once it answers again. Add a push channel if
-        // polling every 1s ever feels laggy.
+        // cargo watch restarts the server on every rebuild, so reload once it's back up
         let down = false;
         setInterval(async () => {
             try {

@@ -14,8 +14,7 @@ pub struct ServeOptions {
 }
 
 impl ServeOptions {
-    /// Reads PORT, SERVER_URL, INSTANCE_NAME and API_KEY from the environment,
-    /// same knobs the Node version read via process.env.
+    /// Reads PORT, SERVER_URL, INSTANCE_NAME and API_KEY.
     pub fn from_env() -> Self {
         let port = std::env::var("PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(4444);
         Self {
@@ -41,9 +40,7 @@ struct ErrorResponse {
     message: String,
 }
 
-/// Boots the lipslap HTTP server: /status, /metadata, /generate, and /results
-/// static file serving, plus an hourly cache cleanup. Call once with
-/// the themes your consumer registered.
+/// Starts the HTTP server and the hourly cache cleanup.
 pub async fn serve(registry: Registry, options: ServeOptions) -> anyhow::Result<()> {
     crate::imaging::create_directories().await?;
     crate::fonts::load_fonts();
@@ -85,7 +82,7 @@ pub async fn serve(registry: Registry, options: ServeOptions) -> anyhow::Result<
     let generate = warp::path("generate")
         .and(warp::post())
         .and(warp::header::optional::<String>("x-api-key"))
-        // checked before the key is, so without a limit anyone could fill the memory.
+        // the body is read before we check the key, so cap it or anyone can fill our memory
         .and(warp::body::content_length_limit(1 << 20))
         .and(warp::body::json())
         .and_then(move |provided_key: Option<String>, data: GenerateData| {
@@ -148,7 +145,7 @@ pub async fn serve(registry: Registry, options: ServeOptions) -> anyhow::Result<
     Ok(())
 }
 
-/// Docker stops a container with SIGTERM. Unhandled, it waits 10 seconds and then kills the process.
+/// `docker stop` sends SIGTERM. If we ignore it, docker waits 10s and kills us.
 async fn stop_signal() {
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal handler");
     tokio::select! {

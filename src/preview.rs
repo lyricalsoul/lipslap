@@ -1,6 +1,5 @@
-//! Debug-only preview registry, in the spirit of SwiftUI/Compose `#Preview`.
-//! Themes call `lipslap::preview!` next to their own code to register a
-//! sample payload; nothing here exists in a release build.
+//! Sample renders for the `/testing` page, like SwiftUI's `#Preview`.
+//! Debug builds only.
 use crate::overlay::OverlaySpec;
 use crate::template::{GenerateData, Registry};
 use std::convert::Infallible;
@@ -16,11 +15,8 @@ pub struct Preview {
 
 inventory::collect!(Preview);
 
-/// Registers a preview under `theme` with a human-readable `name`. `data` is
-/// the theme's own JSON payload (what normally arrives as `GenerateData.data`).
-/// An optional trailing `overlays` expression (a `Vec<OverlaySpec>`) applies
-/// overlays to the preview the same way a real request's `overlays` field
-/// would.
+/// Registers a preview. `data` is the JSON the theme would get in a request,
+/// and you can pass a `Vec<OverlaySpec>` at the end to draw overlays too.
 #[macro_export]
 macro_rules! preview {
     ($theme:expr, $name:expr, $data:expr $(, $overlays:expr)?) => {
@@ -50,10 +46,7 @@ const VIEWER_HTML: &str = include_str!("../assets/testingPage/testViewer.html");
 const ICON: &[u8] = include_bytes!("../.github/icon.png");
 const INDEX_CSS: &str = include_str!("../assets/testingPage/index.css");
 
-/// Renders trace entries as a waterfall: horizontal position is when the call
-/// started, width is how long it took, both relative to the whole request —
-/// so concurrent fetches visibly overlap instead of all reading as full-width
-/// bars.
+/// Draws the trace as a waterfall, so you can see which steps ran in parallel.
 fn trace_waterfall(trace: &[crate::logging::TraceEntry]) -> String {
     if trace.is_empty() {
         return "<p class=\"trace-empty\">no trace recorded</p>".to_string();
@@ -89,7 +82,7 @@ fn trace_waterfall(trace: &[crate::logging::TraceEntry]) -> String {
     format!("<div class=\"trace\">{rows}</div>")
 }
 
-/// Browsers only start a video on their own when it is muted; a click turns the sound on.
+/// Videos have to start muted or the browser won't autoplay them. Click for sound.
 fn media_tag(extension: &str) -> &'static str {
     if extension == "mp4" {
         r#"<video id="preview-img" src="/results/{{id}}.{{ext}}" autoplay muted loop playsinline title="click for sound" onclick="this.muted = !this.muted"></video>"#
@@ -112,8 +105,7 @@ fn index_page() -> String {
     INDEX_HTML.replace("{{tests}}", &items)
 }
 
-/// Warp routes for the `/testing` dashboard. Only mounted in debug builds
-/// (see `server.rs`).
+/// Routes for `/testing`. server.rs only mounts them in debug builds.
 pub fn routes(
     registry: Arc<Registry>,
     client: reqwest::Client,
@@ -138,7 +130,7 @@ pub fn routes(
             };
 
             let data = GenerateData {
-                // not left to the generator, which would reuse a video it already made: a reload should render again.
+                // with no id, the generator would reuse the last video and reload would do nothing
                 id: Some(crate::generator::random_id()),
                 theme: preview.theme.to_string(),
                 overlays: (preview.overlays)(),

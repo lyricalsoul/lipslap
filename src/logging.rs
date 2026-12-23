@@ -1,10 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// One recorded `timed!`/`timed_async!` call: when it started and how long it
-/// took, both relative to the enclosing `with_trace` scope, so a UI can lay
-/// them out as a waterfall (position = offset, width = duration) instead of
-/// just a bare duration list.
+/// One `timed!`/`timed_async!` call. The offset is relative to the enclosing `with_trace`.
 #[derive(Clone)]
 pub struct TraceEntry {
     pub label: String,
@@ -31,9 +28,8 @@ pub async fn with_trace<T>(f: impl std::future::Future<Output = T>) -> (T, Vec<T
     (result, entries)
 }
 
-/// A snapshot of the current `with_trace` scope (if any), so it can be
-/// carried across a `spawn_blocking` boundary — task-locals don't propagate
-/// onto the blocking thread pool on their own.
+/// The current trace scope, if any. Task-locals don't follow you into
+/// `spawn_blocking`, so grab this before and re-enter it inside.
 #[derive(Clone)]
 pub struct TraceContext(Option<Arc<Mutex<TraceState>>>);
 
@@ -41,8 +37,7 @@ pub fn capture_trace_context() -> TraceContext {
     TraceContext(TRACE.try_with(|t| t.clone()).ok())
 }
 
-/// Re-enters a captured trace scope around sync `f`, so `timed!` calls made
-/// on a blocking-pool thread still record into the original request's trace.
+/// Runs `f` inside a captured trace scope.
 pub fn with_trace_context<T>(ctx: TraceContext, f: impl FnOnce() -> T) -> T {
     match ctx.0 {
         Some(state) => TRACE.sync_scope(state, f),

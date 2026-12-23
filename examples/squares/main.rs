@@ -1,5 +1,4 @@
-//! Draws a row of colored rounded rectangles, showing the toolbox primitives
-//! and a theme reading its own JSON payload.
+//! Draws a row of rounded squares from the request's JSON.
 //!   curl -X POST localhost:4444/generate -H 'content-type: application/json' \
 //!     -d '{"theme":"squares","data":{}}'
 use async_trait::async_trait;

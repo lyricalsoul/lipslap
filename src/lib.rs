@@ -1,5 +1,5 @@
-//! lipslap: an image-generation engine. Consumers implement `Template` for
-//! their own themes, register them in a `Registry`, and hand that to `serve`.
+//! lipslap generates images over HTTP. Implement `Template` for each theme,
+//! add them to a `Registry` and pass it to `serve`.
 
 mod ffmpeg;
 pub mod fonts;

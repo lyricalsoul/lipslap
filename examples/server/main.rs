@@ -1,5 +1,4 @@
-//! A minimal HTTP server exposing one theme, showing how a consumer wires up
-//! `lipslap::serve` and registers overlays. Run it, then:
+//! A server with one theme and a couple of overlays. Run it, then:
 //!   curl -X POST localhost:4444/generate -H 'content-type: application/json' \
 //!     -d '{"theme":"greeting","data":{"name":"world"},"overlays":["grid","watermark"]}'
 use async_trait::async_trait;

@@ -1,7 +1,7 @@
-//! Drawing a theme and encoding it as a still image.
+//! Drawing and encoding still images.
 use skia_safe::Canvas;
 
-/// A theme's chosen output encoding and quality. Set via `Template::output_format`
+/// Image format and quality, see `Template::output_format`.
 #[derive(Clone, Copy)]
 pub enum OutputFormat {
     Jpeg { quality: u8 },
@@ -33,7 +33,7 @@ impl OutputFormat {
     }
 }
 
-/// Returns the encoded image and, with `keep_pixels`, its RGBA pixels.
+/// Returns the encoded image, plus its RGBA pixels if `keep_pixels` is set.
 pub(super) async fn render_image(
     width: i32,
     height: i32,
@@ -52,7 +52,7 @@ pub(super) async fn render_image(
     .await?
 }
 
-/// The surface's pixels without gaps between the rows.
+/// Copies the pixels out, with no padding between rows.
 pub(super) fn read_pixels(surface: &mut skia_safe::Surface) -> anyhow::Result<Vec<u8>> {
     let info = surface.image_info();
     let mut pixels = vec![0; info.compute_min_byte_size()];

@@ -17,7 +17,7 @@ impl Template for Blank {
     }
 }
 
-// one shared folder: the cache location comes from the process environment.
+// CACHE_DIR is an env var, so all the tests share a folder
 async fn setup() -> &'static std::path::Path {
     static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
     let dir = DIR.get_or_init(|| {
@@ -56,7 +56,7 @@ async fn a_cached_image_is_never_read_half_written() {
     setup().await;
     let full = vec![7u8; 8_000_000];
     imaging::save_image("race", 1, 1, &full).await.unwrap();
-    // two requests for the same new card both download and save it while a third reads it.
+    // two requests download and save the same new card while a third one reads it
     let writers: Vec<_> = (0..2)
         .map(|_| {
             let full = full.clone();
@@ -84,7 +84,7 @@ fn malformed_colors_do_not_panic() {
     }
 }
 
-// serves each response in turn, repeating the last one, and counts the requests.
+// serves the responses in order, then keeps repeating the last. also counts requests
 fn image_server(responses: Vec<Vec<u8>>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -198,7 +198,7 @@ async fn generate_photo(data: GenerateData) {
     lipslap::generator::generate(&registry, &reqwest::Client::new(), data).await.unwrap();
 }
 
-// how many of 8 simultaneous requests for one new image succeeded, and how many downloads they made.
+// 8 requests for the same new image at once. returns how many worked and how many downloads it took
 async fn load_together(response: Vec<u8>, size: u32) -> (usize, usize) {
     setup().await;
     let (url, hits) = image_server(vec![response]);

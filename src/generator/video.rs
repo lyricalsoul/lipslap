@@ -1,5 +1,5 @@
-//! Turning a picture into a video: a cover that moves over it, a song, or both.
-//! Only the small region around the cover is touched for each frame; everything else is marked as unchanged.
+//! Makes videos out of a picture, with a moving cover, a song or both.
+//! We only touch the pixels around the cover and tell x264 the rest didn't change.
 use super::x264::Encoder;
 use crate::ffmpeg::{self, TempFile};
 use crate::imaging::{cached_file, fetch, once, save_file};
@@ -14,15 +14,15 @@ use tokio::sync::{Semaphore, mpsc};
 const SCOPE: &str = "generator.video";
 pub const EXTENSION: &str = "mp4";
 const FPS: u32 = 24;
-/// When only the song plays there is nothing to see moving, but players still expect frames.
+/// For videos where nothing moves. Players still want some frames.
 const STILL_FPS: u32 = 5;
 const MAX_SECONDS: u32 = 30;
-/// Whoever asked is waiting, and the still image is ready.
+/// Someone is waiting for this and we already have the still image.
 const LIMIT: Duration = Duration::from_secs(10);
-/// Preparing a cover or song may take longer: it goes on in the background, for the next request.
+/// Can be longer than `LIMIT`, it keeps going in the background for the next request.
 const PREPARE_LIMIT: Duration = Duration::from_secs(60);
 
-/// `pixels` are the picture's, in RGBA.
+/// `pixels` is the picture in RGBA.
 pub async fn render(client: &reqwest::Client, clip: &Clip, width: usize, height: usize, pixels: Vec<u8>) -> anyhow::Result<Vec<u8>> {
     tokio::time::timeout(LIMIT, async {
         let region = clip.cover.as_ref().map(|cover| Region::around(cover, width, height)).transpose()?;
@@ -47,16 +47,16 @@ pub async fn render(client: &reqwest::Client, clip: &Clip, width: usize, height:
     .map_err(|_| anyhow::anyhow!("the video took too long"))?
 }
 
-/// The part of the picture the cover may touch, aligned to the encoder's 16x16 blocks.
+/// The area around the cover, aligned to x264's 16x16 blocks.
 #[derive(Clone, Copy)]
 struct Region {
     x: usize,
     y: usize,
     width: usize,
     height: usize,
-    /// Side of the scaled cover, a little larger than asked so that its own edge stays under the mask.
+    /// Size of the scaled cover. A bit bigger than asked, so the mask hides its edges.
     side: usize,
-    /// Side of the square that holds it once tilted, and where that starts inside the region.
+    /// Size of the box around the tilted cover, and its position inside the region.
     tilted: usize,
     offset: (usize, usize),
 }
@@ -86,7 +86,7 @@ impl Region {
         })
     }
 
-    /// Scales and tilts the source once, so that rendering only has to read a small video.
+    /// Scales and tilts the cover ahead of time, so each render only reads a small video.
     fn filter(&self, cover: &Cover) -> String {
         let Self { width, height, side, tilted, offset: (x, y), .. } = self;
         let angle = cover.degrees.to_radians();
@@ -97,7 +97,7 @@ impl Region {
         )
     }
 
-    /// How much of each pixel the cover fills, from 0 to 255: a tilted square with rounded corners.
+    /// Alpha mask of the cover, with the tilt and rounded corners.
     fn mask(&self, cover: &Cover) -> anyhow::Result<Vec<u8>> {
         let half = cover.size / 2.0;
         let mut surface = super::image::draw_surface(self.width as i32, self.height as i32, |canvas| {
@@ -110,14 +110,14 @@ impl Region {
     }
 }
 
-/// Downloads a cover or a song and brings it into the shape we need, once. None if it cannot be used.
+/// Downloads and converts a cover or song, or finds it in the cache. None if it's broken.
 async fn prepare(client: &reqwest::Client, url: &str, extension: &'static str, filter: String) -> Option<PathBuf> {
     let name = format!("{}.{extension}", hex::encode(Sha1::digest(format!("{url}|{filter}"))));
     if let Some(path) = cached_file(&name).await {
         return Some(path);
     }
     let (client, source, target) = (client.clone(), url.to_owned(), name.clone());
-    // in its own task, so that running out of time does not throw the work away.
+    // spawned so the work isn't lost if we hit the time limit
     let work = tokio::spawn(once(name.clone(), async move {
         if cached_file(&target).await.is_some() {
             return Ok(Vec::new());
@@ -132,7 +132,7 @@ async fn prepare(client: &reqwest::Client, url: &str, extension: &'static str, f
             args.extend(["-map", "0:v:0", "-vf", &filter, "-c:v", "libx264", "-preset", "superfast", "-crf", "14"]);
         }
         args.push(output.path());
-        // shrinking a cover uses every processor it can get, so one at a time. Songs are only copied.
+        // scaling a cover uses every core, so do one at a time. songs are just copied
         static COVERS: Semaphore = Semaphore::const_new(1);
         let _permit = if filter.is_empty() { None } else { Some(COVERS.acquire().await?) };
         ffmpeg::run(&args, Vec::new(), PREPARE_LIMIT).await?;
@@ -148,7 +148,7 @@ async fn prepare(client: &reqwest::Client, url: &str, extension: &'static str, f
     }
 }
 
-/// Encodes the picture with the cover's frames in it, or on its own. Returns the stream and its number of frames.
+/// Encodes one loop of the cover, or a still video without one. Returns the stream and its frame count.
 async fn encode_loop(
     moving: Option<(Cover, Region, PathBuf)>,
     fps: u32,
@@ -156,7 +156,7 @@ async fn encode_loop(
     height: usize,
     pixels: Vec<u8>,
 ) -> anyhow::Result<(Vec<u8>, usize)> {
-    // each one keeps a processor busy, which the bot needs too.
+    // each encode keeps a core busy, and the bot runs on the same machine
     static ENCODERS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
     let permit = ENCODERS.clone().acquire_owned().await?;
 
@@ -176,7 +176,7 @@ async fn encode_loop(
         .await?;
     };
 
-    // frames arrive while the earlier ones are encoded. If this request is dropped the channel closes, which ends the encoding.
+    // encode while ffmpeg is still decoding. if the request is dropped the channel closes and this stops
     let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(8);
     let encode = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -201,16 +201,16 @@ async fn encode_loop(
     Ok(encoded)
 }
 
-/// Repeats the loop for as long as the song, or plays it once without one, and wraps it into an mp4.
+/// Loops the video for as long as the song and writes the mp4. Without a song it plays once.
 async fn finish(stream: Vec<u8>, frames: usize, fps: u32, song: Option<&Path>) -> anyhow::Result<Vec<u8>> {
     let output = TempFile::new(EXTENSION, &[]).await?;
-    // not left to -shortest: it lets through several seconds of video that were already waiting.
+    // -shortest doesn't work here, it lets a few extra seconds of video through
     let seconds = match song {
         Some(song) => ffmpeg::duration(song).await?.min(MAX_SECONDS as f32),
         None => frames as f32 / fps as f32,
     };
     let (rate, length) = (fps.to_string(), seconds.to_string());
-    // the raw stream has no timestamps. Without them ffmpeg leaves the song out, and still reports success.
+    // raw h264 has no timestamps, and without them ffmpeg silently drops the song
     let timestamps = format!("setts=pts=N:dts=N:duration=1:time_base=1/{fps}");
     let mut args = vec!["-r", &rate, "-f", "h264", "-i", "pipe:0"];
     let input = if let Some(song) = song {
@@ -228,7 +228,7 @@ async fn finish(stream: Vec<u8>, frames: usize, fps: u32, song: Option<&Path>) -
     Ok(video)
 }
 
-/// RGBA to the encoder's format: full size brightness, then two color planes at half size. BT.709, limited range.
+/// RGBA to I420, BT.709 limited range.
 fn to_i420(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
     let weigh = |p: &[i32; 3], [r, g, b]: [i32; 3], base: i32| ((r * p[0] + g * p[1] + b * p[2] + (base << 16) + (1 << 15)) >> 16) as u8;
     let mut out = Vec::with_capacity(width * height * 3 / 2);
@@ -246,7 +246,7 @@ fn to_i420(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
 }
 
 impl Region {
-    /// For each of the three planes: where the region's rows are in the whole picture, and in the region itself.
+    /// Row by row, where the region sits in the full picture and in its own buffer, for all three planes.
     fn rows(&self, width: usize, height: usize) -> impl Iterator<Item = (std::ops::Range<usize>, std::ops::Range<usize>)> + use<> {
         let Self { x, y, width: w, height: h, .. } = *self;
         let (picture, region) = (width * height, w * h);
@@ -269,7 +269,7 @@ impl Region {
         }
     }
 
-    /// The encoder's block map: 1 everywhere except in the region.
+    /// x264's block map, 1 means unchanged.
     fn unchanged_outside(&self, width: usize, height: usize) -> Vec<u8> {
         let (columns, rows) = (width.div_ceil(16), height.div_ceil(16));
         let inside = |block: usize, start: usize, size: usize| (start / 16..(start + size).div_ceil(16)).contains(&block);
@@ -279,7 +279,7 @@ impl Region {
     }
 }
 
-/// A mask for all three planes.
+/// Alpha for the Y, U and V planes.
 struct Mask(Vec<u8>);
 
 impl Mask {
@@ -294,7 +294,7 @@ impl Mask {
         Self(full)
     }
 
-    /// Keeps `over` where the mask is full and `under` where it is empty.
+    /// Draws `over` on top of `under`, writing into `over`.
     fn blend(&self, over: &mut [u8], under: &[u8]) {
         for ((over, under), mask) in over.iter_mut().zip(under).zip(&self.0) {
             let mask = *mask as u32;

@@ -32,7 +32,7 @@ pub async fn generate(
     });
 
     let id = data.id.take().unwrap_or_else(|| if clip.is_some() { request_id(&data) } else { random_id() });
-    // the id becomes a file name, so it must not be able to point outside the results folder.
+    // this becomes a file name, don't let it escape the results folder
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         anyhow::bail!("Invalid id");
     }
@@ -71,7 +71,7 @@ pub async fn generate(
     })
 }
 
-/// The same for the same request, so its video can be reused. Only until a restart, which may change how themes look.
+/// Same request, same id, so we can reuse the video. Changes on restart because the themes may have changed.
 fn request_id(data: &GenerateData) -> String {
     use sha1::{Digest, Sha1};
     static SALT: LazyLock<String> = LazyLock::new(random_id);
@@ -83,7 +83,7 @@ fn request_id(data: &GenerateData) -> String {
 pub(crate) fn random_id() -> String {
     use std::hash::{BuildHasher, RandomState};
 
-    // the standard library seeds every RandomState from the system's random source.
+    // RandomState is seeded by the OS, which saves us a rand dependency
     let random = || RandomState::new().hash_one(0);
     format!("{:016x}{:016x}", random(), random())
 }

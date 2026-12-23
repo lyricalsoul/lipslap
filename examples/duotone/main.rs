@@ -1,6 +1,4 @@
-//! Fetches an image and applies a duotone effect via
-//! `toolbox::draw_duotone_image` (see `toolbox.rs` for how it uses skia's
-//! color-filter pipeline instead of a per-pixel loop).
+//! Downloads an image and draws it in two colors with `toolbox::draw_duotone_image`.
 //!   curl -X POST localhost:4444/generate -H 'content-type: application/json' \
 //!     -d '{"theme":"duotone","data":{"url":"https://picsum.photos/500"}}'
 use async_trait::async_trait;

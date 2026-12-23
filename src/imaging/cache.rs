@@ -44,7 +44,7 @@ pub async fn save_image(id: &str, x: u32, y: u32, image: &[u8]) -> std::io::Resu
     write_atomic(&cache_dir().join(format!("{}.jpg", hashed_image_url(id, x, y))), image).await
 }
 
-/// Where `name` is cached, if it is. Counts as a use, so the cleanup leaves it alone.
+/// Path of a cached file. Also marks it as used, so the cleanup keeps it.
 pub(crate) async fn cached_file(name: &str) -> Option<PathBuf> {
     let path = cache_dir().join(name);
     touch(&path).await.then_some(path)
@@ -57,7 +57,7 @@ pub(crate) async fn save_file(name: &str, bytes: &[u8]) -> std::io::Result<PathB
     Ok(path)
 }
 
-/// Marks a file as just used. False if there is no such file.
+/// Bumps the file's modified time. Returns false if it doesn't exist.
 pub(crate) async fn touch(path: &Path) -> bool {
     let Ok(file) = fs::File::options().append(true).open(path).await else {
         return false;
@@ -66,7 +66,7 @@ pub(crate) async fn touch(path: &Path) -> bool {
     true
 }
 
-/// Writes to a temporary name first, so nobody can read a half-written file.
+/// Writes to a temp file and renames it, so nobody reads half a file.
 pub(crate) async fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension(format!("{}.tmp", crate::generator::random_id()));
     fs::write(&tmp, bytes).await?;
@@ -82,7 +82,7 @@ pub async fn clear_cache() -> std::io::Result<()> {
 async fn remove_older_than(dir: &PathBuf, max_age_days: f64) -> std::io::Result<()> {
     let mut entries = fs::read_dir(dir).await?;
     while let Some(entry) = entries.next_entry().await? {
-        // it may be gone already, which must not stop the rest of the cleanup.
+        // someone else may have deleted it already
         let Ok(metadata) = entry.metadata().await else {
             continue;
         };

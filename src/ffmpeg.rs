@@ -1,11 +1,11 @@
-//! The one place that starts ffmpeg.
+//! Everything that runs ffmpeg goes through here.
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
-/// Runs ffmpeg with `stdin` as its input pipe and returns what it wrote to its output pipe.
+/// Runs ffmpeg, feeding it `stdin`, and returns its stdout.
 pub async fn run(args: &[&str], stdin: Vec<u8>, limit: Duration) -> anyhow::Result<Vec<u8>> {
     let mut child = tokio::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y"])
@@ -17,7 +17,7 @@ pub async fn run(args: &[&str], stdin: Vec<u8>, limit: Duration) -> anyhow::Resu
         .spawn()
         .map_err(|e| anyhow::anyhow!("failed to spawn ffmpeg: {e}"))?;
     let mut pipe = child.stdin.take().expect("stdin is piped");
-    // written while the output is read, or both sides could wait on a full pipe. ffmpeg may stop reading early.
+    // write and read at the same time or both ends block on a full pipe. ffmpeg may also stop reading early, that's fine
     let write = async move {
         let _ = pipe.write_all(&stdin).await;
     };
@@ -31,7 +31,7 @@ pub async fn run(args: &[&str], stdin: Vec<u8>, limit: Duration) -> anyhow::Resu
     Ok(output.stdout)
 }
 
-/// Sends a video's frames one by one, each `size` bytes of yuv420p. Stops early if no one is listening.
+/// Decodes a video and sends each frame (`size` bytes of yuv420p). Stops if the receiver is gone.
 pub async fn read_frames(video: &Path, size: usize, frames: mpsc::Sender<Vec<u8>>) -> anyhow::Result<()> {
     let mut child = tokio::process::Command::new("ffmpeg")
         .args(["-v", "error", "-threads", "1", "-i"])
@@ -58,7 +58,7 @@ pub async fn read_frames(video: &Path, size: usize, frames: mpsc::Sender<Vec<u8>
     Ok(())
 }
 
-/// Length in seconds.
+/// Duration in seconds.
 pub async fn duration(media: &Path) -> anyhow::Result<f32> {
     let output = tokio::process::Command::new("ffprobe")
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
@@ -71,7 +71,7 @@ pub async fn duration(media: &Path) -> anyhow::Result<f32> {
     Ok(seconds)
 }
 
-/// A file for ffmpeg to read or write, deleted when dropped.
+/// Temp file for ffmpeg, deleted on drop.
 pub struct TempFile(PathBuf);
 
 impl TempFile {
