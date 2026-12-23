@@ -15,6 +15,9 @@ code {
     font-size: 0.82rem;
 }
 
+h1 { display: flex; align-items: center; gap: 0.6rem; }
+h1 img { width: 2.25rem; height: 2.25rem; }
+
 /* index.html */
 body.dashboard { padding: 3rem; }
 .page { max-width: 640px; margin: 0 auto; }

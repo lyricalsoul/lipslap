@@ -47,6 +47,7 @@ fn all() -> Vec<&'static Preview> {
 
 const INDEX_HTML: &str = include_str!("../assets/testingPage/index.html");
 const VIEWER_HTML: &str = include_str!("../assets/testingPage/testViewer.html");
+const ICON: &[u8] = include_bytes!("../.github/icon.png");
 const INDEX_CSS: &str = include_str!("../assets/testingPage/index.css");
 
 /// Renders trace entries as a waterfall: horizontal position is when the call
@@ -124,6 +125,9 @@ pub fn routes(
     let css = warp::path!("testing" / "index.css")
         .map(|| warp::reply::with_header(INDEX_CSS, "content-type", "text/css"));
 
+    let icon = warp::path!("testing" / "icon.png")
+        .map(|| warp::reply::with_header(ICON, "content-type", "image/png"));
+
     let render = warp::path!("testing" / "render" / usize).and_then(move |i: usize| {
         let registry = registry.clone();
         let client = client.clone();
@@ -157,5 +161,5 @@ pub fn routes(
         }
     });
 
-    index.or(css).or(render)
+    index.or(css).or(icon).or(render)
 }
