@@ -43,12 +43,46 @@ async fn ids_cannot_escape_the_results_folder() {
     assert_eq!(generate(Some("abc-123_X")).await.unwrap(), "abc-123_X");
 }
 
+async fn generate_with(data: serde_json::Value) -> String {
+    let registry = Registry::new().register("blank", Blank);
+    let data = GenerateData { id: None, theme: "blank".into(), overlays: vec![], data };
+    lipslap::generator::generate(&registry, &reqwest::Client::new(), data).await.unwrap().id
+}
+
+fn modified(id: &str) -> std::time::SystemTime {
+    imaging::generation_cache_dir().join(format!("{id}.jpg")).metadata().unwrap().modified().unwrap()
+}
+
 #[tokio::test]
-async fn generated_ids_are_not_a_repeated_timestamp() {
+async fn the_same_request_reuses_the_image_for_ten_minutes() {
     setup().await;
-    let id = generate(None).await.unwrap();
-    assert_eq!(id.len(), 32, "{id}");
-    assert_ne!(id[..16], id[16..]);
+    let id = generate_with(serde_json::json!({"bio": "one"})).await;
+    let drawn = modified(&id);
+    assert_eq!(generate_with(serde_json::json!({"bio": "one"})).await, id);
+    assert_eq!(modified(&id), drawn, "it was drawn again");
+
+    // someone who edits their profile has to see it right away
+    assert_ne!(generate_with(serde_json::json!({"bio": "two"})).await, id);
+
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(11 * 60);
+    std::fs::File::options()
+        .append(true)
+        .open(imaging::generation_cache_dir().join(format!("{id}.jpg")))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    generate_with(serde_json::json!({"bio": "one"})).await;
+    assert!(modified(&id) > old, "it was never drawn again");
+}
+
+#[tokio::test]
+async fn an_image_with_its_own_id_is_always_drawn() {
+    setup().await;
+    generate(Some("mine")).await.unwrap();
+    let drawn = modified("mine");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    generate(Some("mine")).await.unwrap();
+    assert!(modified("mine") > drawn);
 }
 
 #[tokio::test(flavor = "multi_thread")]

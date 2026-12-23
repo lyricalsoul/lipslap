@@ -130,7 +130,7 @@ pub fn routes(
             };
 
             let data = GenerateData {
-                // with no id, the generator would reuse the last video and reload would do nothing
+                // with no id, the generator would reuse the last result and reload would do nothing
                 id: Some(crate::generator::random_id()),
                 theme: preview.theme.to_string(),
                 overlays: (preview.overlays)(),

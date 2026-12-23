@@ -7,7 +7,7 @@ pub use cache::{
     cache_dir, clear_cache, create_directories, generation_cache_dir, get_image_from_disk, hashed_image_url,
     is_image_cached, save_image,
 };
-pub(crate) use cache::{cached_file, save_file, touch, write_atomic};
+pub(crate) use cache::{cached_file, is_newer_than, save_file, touch, write_atomic};
 pub use download::download_image;
 pub(crate) use download::{fetch, once};
 pub use resize::{average_luminance, resize_cover_jpeg};

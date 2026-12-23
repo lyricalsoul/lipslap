@@ -1,6 +1,6 @@
 use sha1::{Digest, Sha1};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tokio::fs;
 
 pub fn cache_dir() -> PathBuf {
@@ -64,6 +64,12 @@ pub(crate) async fn touch(path: &Path) -> bool {
     };
     let _ = file.into_std().await.set_modified(SystemTime::now());
     true
+}
+
+/// Returns false if the file doesn't exist.
+pub(crate) async fn is_newer_than(path: &Path, age: Duration) -> bool {
+    let modified = fs::metadata(path).await.and_then(|m| m.modified());
+    modified.is_ok_and(|time| time.elapsed().unwrap_or_default() < age)
 }
 
 /// Writes to a temp file and renames it, so nobody reads half a file.

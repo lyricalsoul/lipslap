@@ -9,7 +9,11 @@ pub use image::OutputFormat;
 use crate::imaging::{generation_cache_dir, write_atomic};
 use crate::template::{GenerateData, Registry};
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// How long the same request gets the same image, so asking in a loop doesn't redraw it every time.
+/// Short, because an image drawn while a download was failing would stick around for as long.
+const IMAGE_REUSE: Duration = Duration::from_secs(10 * 60);
 
 pub struct GenerateOutcome {
     pub id: String,
@@ -31,7 +35,8 @@ pub async fn generate(
         None
     });
 
-    let id = data.id.take().unwrap_or_else(|| if clip.is_some() { request_id(&data) } else { random_id() });
+    let own_id = data.id.is_some();
+    let id = data.id.take().unwrap_or_else(|| request_id(&data));
     // this becomes a file name, don't let it escape the results folder
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         anyhow::bail!("Invalid id");
@@ -40,10 +45,13 @@ pub async fn generate(
     if clip.is_some() && crate::imaging::touch(&path(video::EXTENSION)).await {
         return Ok(GenerateOutcome { id, time_ms: start.elapsed().as_millis(), extension: video::EXTENSION });
     }
+    let format = template.output_format();
+    if clip.is_none() && !own_id && crate::imaging::is_newer_than(&path(format.extension()), IMAGE_REUSE).await {
+        return Ok(GenerateOutcome { id, time_ms: start.elapsed().as_millis(), extension: format.extension() });
+    }
 
     let draw = template.draw(client, &data).await?;
     let (width, height) = (template.width(), template.height());
-    let format = template.output_format();
     let overlays = std::mem::take(&mut data.overlays);
 
     let (image, pixels) = image::render_image(width, height, format, clip.is_some(), move |canvas| {
@@ -71,7 +79,7 @@ pub async fn generate(
     })
 }
 
-/// Same request, same id, so we can reuse the video. Changes on restart because the themes may have changed.
+/// Same request, same id, so we can reuse the result. Changes on restart because the themes may have changed.
 fn request_id(data: &GenerateData) -> String {
     use sha1::{Digest, Sha1};
     static SALT: LazyLock<String> = LazyLock::new(random_id);
