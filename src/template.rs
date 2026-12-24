@@ -15,11 +15,29 @@ pub struct GenerateData {
 
     #[serde(default)]
     pub overlays: Vec<OverlaySpec>,
+
+    /// Asks for a picture even if the theme would make a video.
+    #[serde(default)]
+    pub still: bool,
     pub data: serde_json::Value,
 }
 
 /// Draws the theme. Boxed because it runs on the blocking pool.
 pub type Draw = Box<dyn FnOnce(&Canvas) + Send>;
+
+/// Draws the theme at a moment of its loop, from 0 to 1.
+pub type DrawAt = Box<dyn FnMut(&Canvas, f32) + Send>;
+
+/// A theme that moves. The still picture is the moment 0.
+pub struct Animation {
+    /// Length of one loop. The limit is 30.
+    pub seconds: f32,
+    /// Plays over the animation, which repeats until the song ends.
+    pub audio_url: Option<String>,
+    /// Runs once per frame. Use `toolbox::Piece` for what keeps its shape.
+    /// 0 and 1 have to look the same, or the loop jumps.
+    pub draw: DrawAt,
+}
 
 /// Turns the picture into a video, with a moving cover, a song or both.
 /// Draw the still cover in `draw` anyway: if the video fails or takes too long, we send the picture.
@@ -41,7 +59,7 @@ pub struct Cover {
     pub degrees: f32,
 }
 
-/// A theme. It only has to draw, lipslap takes care of the surface, overlays and encoding.
+/// A theme. Implement `draw` for a picture, or `animation` for one that moves.
 #[async_trait]
 pub trait Template: Send + Sync {
     fn width(&self) -> i32;
@@ -54,7 +72,14 @@ pub trait Template: Send + Sync {
 
     /// Loads whatever the theme needs and returns the closure that draws it.
     /// The request's payload is in `meta.data`.
-    async fn draw(&self, client: &reqwest::Client, meta: &GenerateData) -> anyhow::Result<Draw>;
+    async fn draw(&self, _client: &reqwest::Client, _meta: &GenerateData) -> anyhow::Result<Draw> {
+        anyhow::bail!("this theme doesn't draw anything")
+    }
+
+    /// Like `draw`, but for themes that move. Requests with `still` or overlays only get the first moment.
+    async fn animation(&self, _client: &reqwest::Client, _meta: &GenerateData) -> anyhow::Result<Option<Animation>> {
+        Ok(None)
+    }
 
     /// Return a clip to get a video for this request.
     async fn clip(&self, _meta: &GenerateData) -> anyhow::Result<Option<Clip>> {

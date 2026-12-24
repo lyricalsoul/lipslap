@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <x264.h>
 
-x264_t *lipslap_x264_open(int width, int height, int fps) {
+x264_t *lipslap_x264_open(int width, int height, int fps, int quality) {
     x264_param_t p;
     if (x264_param_default_preset(&p, "superfast", NULL) < 0) return NULL;
     p.i_width = width;
@@ -18,7 +18,7 @@ x264_t *lipslap_x264_open(int width, int height, int fps) {
     p.b_repeat_headers = 1;
     // crf would analyse a small copy of every full frame, which took a third of the encoding time
     p.rc.i_rc_method = X264_RC_CQP;
-    p.rc.i_qp_constant = 18;
+    p.rc.i_qp_constant = quality;
     // no lookahead, so every frame we put in comes right back out
     p.rc.i_lookahead = 0;
     p.i_sync_lookahead = 0;

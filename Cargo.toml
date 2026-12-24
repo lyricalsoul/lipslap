@@ -19,3 +19,4 @@ sha1 = "0.11.0"
 skia-safe = { version = "0.159.0", features = ["binary-cache", "embed-icudtl", "jpeg", "pdf", "svg", "textlayout", "webp", "webp-decode", "webp-encode"], default-features = false }
 tokio = { version = "1.52.3", features = ["full"] }
 warp = { version = "0.4.3", features = ["server"] }
+yuv = "0.8"

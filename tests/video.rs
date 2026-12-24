@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use lipslap::{Clip, Cover, Draw, GenerateData, Registry, Template, imaging, toolbox};
+use lipslap::{Animation, Clip, Cover, Draw, GenerateData, Registry, Template, imaging, toolbox};
 use skia_safe::Color;
 use std::collections::HashMap;
 use std::process::Command;
@@ -99,7 +99,7 @@ async fn poster(cover: Option<&str>, audio: Option<&str>, note: &str) -> String 
     let data = serde_json::json!({ "cover": cover.map(url), "audio": audio.map(url), "note": note });
     imaging::create_directories().await.unwrap();
     let registry = Registry::new().register("poster", Poster);
-    let data = GenerateData { id: None, theme: "poster".into(), overlays: vec![], data };
+    let data = GenerateData { id: None, theme: "poster".into(), overlays: vec![], still: false, data };
     let outcome = lipslap::generator::generate(&registry, &reqwest::Client::new(), data).await.unwrap();
     format!("{}.{}", outcome.id, outcome.extension)
 }
@@ -132,7 +132,8 @@ struct Frame(Vec<u8>);
 impl Frame {
     fn at(name: &str, seconds: f32) -> Self {
         let out = Command::new("ffmpeg")
-            .args(["-v", "error", "-ss", &seconds.to_string(), "-i", &file(name), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            // after -i, because it can't seek inside a picture
+            .args(["-v", "error", "-i", &file(name), "-ss", &seconds.to_string(), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
             .output()
             .unwrap();
         assert_eq!(out.stdout.len(), (W * H * 3) as usize, "{}", String::from_utf8_lossy(&out.stderr));
@@ -240,4 +241,83 @@ async fn a_slow_cover_is_ready_for_the_next_request() {
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     assert!(poster(Some("cover.mp4?slow"), None, "").await.ends_with(".mp4"));
     assert_eq!(FIXTURES.hits.lock().unwrap()["cover.mp4?slow"], 1);
+}
+
+/// Two seconds: a blue square on the left, then on the right. `data` can break it halfway.
+struct Slider;
+
+#[async_trait]
+impl Template for Slider {
+    fn width(&self) -> i32 {
+        W
+    }
+    fn height(&self) -> i32 {
+        H
+    }
+    async fn animation(&self, _client: &reqwest::Client, meta: &GenerateData) -> anyhow::Result<Option<Animation>> {
+        let breaks = meta.data["breaks"].as_bool().unwrap_or(false);
+        let audio_url = meta.data["audio"].as_str().map(str::to_owned);
+        let square = toolbox::Piece::new(skia_safe::Rect::from_xywh(0.0, 0.0, 100.0, 100.0), |canvas| {
+            canvas.clear(Color::BLUE);
+        })
+        .unwrap();
+        let draw = move |canvas: &skia_safe::Canvas, t: f32| {
+            assert!(!breaks || t < 0.5, "broken on purpose");
+            canvas.clear(Color::RED);
+            // not restored, and it can't leak into the next frame
+            canvas.translate((if t < 0.5 { 50.0 } else { 250.0 }, 100.0));
+            square.draw(canvas);
+        };
+        Ok(Some(Animation { seconds: 2.0, audio_url, draw: Box::new(draw) }))
+    }
+}
+
+async fn slider(data: serde_json::Value, still: bool, overlays: Vec<lipslap::OverlaySpec>) -> String {
+    imaging::create_directories().await.unwrap();
+    let registry = Registry::new().register("slider", Slider);
+    let data = GenerateData { id: None, theme: "slider".into(), overlays, still, data };
+    let outcome = lipslap::generator::generate(&registry, &reqwest::Client::new(), data).await.unwrap();
+    format!("{}.{}", outcome.id, outcome.extension)
+}
+
+const LEFT: (i32, i32) = (100, 150);
+const RIGHT: (i32, i32) = (300, 150);
+
+#[tokio::test]
+async fn an_animation_moves_and_loops_for_as_long_as_the_song() {
+    let _ = &*FIXTURES;
+    let silent = slider(serde_json::json!({}), false, vec![]).await;
+    assert_streams(&silent, &[("video", 2.0)]);
+    let with_song = slider(serde_json::json!({ "audio": url("short.m4a?i") }), false, vec![]).await;
+    assert_streams(&with_song, &[("video", 5.0), ("audio", 5.0)]);
+    for (seconds, blue, red) in [(0.0, LEFT, RIGHT), (0.9, LEFT, RIGHT), (1.1, RIGHT, LEFT), (2.1, LEFT, RIGHT), (3.1, RIGHT, LEFT)] {
+        let frame = Frame::at(&with_song, seconds);
+        frame.assert(blue, BLUE);
+        frame.assert(red, RED);
+    }
+    assert_eq!(slider(serde_json::json!({}), false, vec![]).await, silent);
+}
+
+#[tokio::test]
+async fn an_animation_can_be_a_picture_of_its_first_moment() {
+    let _ = &*FIXTURES;
+    let still = slider(serde_json::json!({ "note": "still" }), true, vec![]).await;
+    let overlay = slider(serde_json::json!({ "note": "still" }), false, vec!["anything".into()]).await;
+    let broken = slider(serde_json::json!({ "breaks": true }), false, vec![]).await;
+    for name in [still, overlay, broken] {
+        assert!(name.ends_with(".jpg"), "{name}");
+        let frame = Frame::at(&name, 0.0);
+        frame.assert(LEFT, BLUE);
+        frame.assert(RIGHT, RED);
+    }
+}
+
+#[tokio::test]
+async fn still_also_stops_clips() {
+    imaging::create_directories().await.unwrap();
+    let registry = Registry::new().register("poster", Poster);
+    let data = serde_json::json!({ "cover": url("cover.mp4?j") });
+    let data = GenerateData { id: None, theme: "poster".into(), overlays: vec![], still: true, data };
+    let outcome = lipslap::generator::generate(&registry, &reqwest::Client::new(), data).await.unwrap();
+    assert_eq!(outcome.extension, "jpg");
 }

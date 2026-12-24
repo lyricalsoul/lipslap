@@ -2,6 +2,7 @@
 //! Debug builds only.
 use crate::overlay::OverlaySpec;
 use crate::template::{GenerateData, Registry};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::Arc;
 use warp::{Filter, Rejection};
@@ -120,7 +121,8 @@ pub fn routes(
     let icon = warp::path!("testing" / "icon.png")
         .map(|| warp::reply::with_header(ICON, "content-type", "image/png"));
 
-    let render = warp::path!("testing" / "render" / usize).and_then(move |i: usize| {
+    let query = warp::query::<HashMap<String, String>>();
+    let render = warp::path!("testing" / "render" / usize).and(query).and_then(move |i: usize, query: HashMap<String, String>| {
         let registry = registry.clone();
         let client = client.clone();
         async move {
@@ -134,6 +136,7 @@ pub fn routes(
                 id: Some(crate::generator::random_id()),
                 theme: preview.theme.to_string(),
                 overlays: (preview.overlays)(),
+                still: query.contains_key("still"),
                 data: (preview.data)(),
             };
 

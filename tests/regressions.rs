@@ -31,7 +31,7 @@ async fn setup() -> &'static std::path::Path {
 
 async fn generate(id: Option<&str>) -> anyhow::Result<String> {
     let registry = Registry::new().register("blank", Blank);
-    let data = GenerateData { id: id.map(Into::into), theme: "blank".into(), overlays: vec![], data: serde_json::Value::Null };
+    let data = GenerateData { id: id.map(Into::into), theme: "blank".into(), overlays: vec![], still: false, data: serde_json::Value::Null };
     Ok(lipslap::generator::generate(&registry, &reqwest::Client::new(), data).await?.id)
 }
 
@@ -45,7 +45,7 @@ async fn ids_cannot_escape_the_results_folder() {
 
 async fn generate_with(data: serde_json::Value) -> String {
     let registry = Registry::new().register("blank", Blank);
-    let data = GenerateData { id: None, theme: "blank".into(), overlays: vec![], data };
+    let data = GenerateData { id: None, theme: "blank".into(), overlays: vec![], still: false, data };
     lipslap::generator::generate(&registry, &reqwest::Client::new(), data).await.unwrap().id
 }
 
@@ -248,7 +248,7 @@ impl Template for Photo {
 #[tokio::test]
 async fn saved_jpegs_match_what_was_drawn() {
     setup().await;
-    let data = GenerateData { id: Some("photo".into()), theme: "photo".into(), overlays: vec![], data: serde_json::Value::Null };
+    let data = GenerateData { id: Some("photo".into()), theme: "photo".into(), overlays: vec![], still: false, data: serde_json::Value::Null };
     generate_photo(data).await;
     let bytes = std::fs::read(imaging::generation_cache_dir().join("photo.jpg")).unwrap();
     let image = skia_safe::images::deferred_from_encoded_data(skia_safe::Data::new_copy(&bytes), None).unwrap();

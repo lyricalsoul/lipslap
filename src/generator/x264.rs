@@ -2,7 +2,7 @@
 use std::ffi::{c_int, c_void};
 
 unsafe extern "C" {
-    fn lipslap_x264_open(width: c_int, height: c_int, fps: c_int) -> *mut c_void;
+    fn lipslap_x264_open(width: c_int, height: c_int, fps: c_int, quality: c_int) -> *mut c_void;
     fn lipslap_x264_encode(
         encoder: *mut c_void,
         i420: *const u8,
@@ -24,11 +24,12 @@ pub struct Encoder {
 
 impl Encoder {
     /// Width and height must be even, the color planes are half the size.
-    pub fn new(width: usize, height: usize, fps: u32) -> anyhow::Result<Self> {
+    /// `quality` is x264's constant quantizer, lower is better.
+    pub fn new(width: usize, height: usize, fps: u32, quality: u32) -> anyhow::Result<Self> {
         let valid = |side: usize| side > 0 && side <= 4096 && side.is_multiple_of(2);
         anyhow::ensure!(valid(width) && valid(height), "cannot encode a {width}x{height} video");
         // safety: we only pass numbers, and check the result
-        let handle = unsafe { lipslap_x264_open(width as c_int, height as c_int, fps as c_int) };
+        let handle = unsafe { lipslap_x264_open(width as c_int, height as c_int, fps as c_int, quality as c_int) };
         anyhow::ensure!(!handle.is_null(), "failed to start the video encoder");
         Ok(Self { handle, width, height, frames: 0 })
     }
@@ -100,7 +101,7 @@ mod tests {
     fn the_moving_part_moves_and_the_rest_stays_as_it_was() {
         let (columns, rows) = (W.div_ceil(16), H.div_ceil(16));
         let unchanged: Vec<u8> = (0..columns * rows).map(|i| (i % columns >= 6 || i / columns >= 6) as u8).collect();
-        let mut encoder = Encoder::new(W, H, 24).unwrap();
+        let mut encoder = Encoder::new(W, H, 24, 18).unwrap();
         let mut stream = Vec::new();
         for n in 0..48 {
             let bytes = encoder.encode(&frame(n), (n > 0).then_some(&unchanged[..])).unwrap();
@@ -124,9 +125,9 @@ mod tests {
 
     #[test]
     fn sizes_it_cannot_encode_are_refused() {
-        assert!(Encoder::new(333, 201, 24).is_err());
-        assert!(Encoder::new(0, 0, 24).is_err());
-        let mut encoder = Encoder::new(W, H, 24).unwrap();
+        assert!(Encoder::new(333, 201, 24, 18).is_err());
+        assert!(Encoder::new(0, 0, 24, 18).is_err());
+        let mut encoder = Encoder::new(W, H, 24, 18).unwrap();
         assert!(encoder.encode(&[0; 10], None).is_err());
         assert!(encoder.encode(&frame(0), Some(&[1; 3])).is_err());
     }

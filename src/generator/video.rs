@@ -1,22 +1,26 @@
-//! Makes videos out of a picture, with a moving cover, a song or both.
-//! We only touch the pixels around the cover and tell x264 the rest didn't change.
+//! Makes videos: themes that move, or a picture with a moving cover, a song or both.
+//! For covers, we only touch the pixels around them and tell x264 the rest didn't change.
 use super::x264::Encoder;
 use crate::ffmpeg::{self, TempFile};
 use crate::imaging::{cached_file, fetch, once, save_file};
 use crate::logging::timed_async;
-use crate::template::{Clip, Cover};
+use crate::template::{Clip, Cover, DrawAt};
 use sha1::{Digest, Sha1};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 const SCOPE: &str = "generator.video";
 pub const EXTENSION: &str = "mp4";
 const FPS: u32 = 24;
-/// For videos where nothing moves. Players still want some frames.
+/// For videos where nothing moves.
 const STILL_FPS: u32 = 5;
 const MAX_SECONDS: u32 = 30;
+/// x264's quality, lower is better.
+const QUALITY: u32 = 18;
+/// Looks the same as 18 when everything moves, and the file is 40% of the size.
+const ANIMATION_QUALITY: u32 = 26;
 /// Someone is waiting for this and we already have the still image.
 const LIMIT: Duration = Duration::from_secs(10);
 /// Can be longer than `LIMIT`, it keeps going in the background for the next request.
@@ -45,6 +49,79 @@ pub async fn render(client: &reqwest::Client, clip: &Clip, width: usize, height:
     })
     .await
     .map_err(|_| anyhow::anyhow!("the video took too long"))?
+}
+
+/// Draws and encodes a loop of a theme that moves.
+pub async fn animate(
+    client: &reqwest::Client,
+    seconds: f32,
+    song: Option<&str>,
+    draw: Arc<Mutex<DrawAt>>,
+    width: i32,
+    height: i32,
+) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(seconds > 0.0 && seconds <= MAX_SECONDS as f32, "an animation can't last {seconds} seconds");
+    let frames = ((seconds * FPS as f32).round() as usize).max(1);
+    tokio::time::timeout(LIMIT, async {
+        let song = async { prepare(client, song?, "m4a", String::new()).await };
+        let (stream, song) = tokio::join!(
+            timed_async(SCOPE, "draw and encode frames", encode_animation(draw, frames, width, height)),
+            timed_async(SCOPE, "prepare song", song)
+        );
+        timed_async(SCOPE, "write mp4", finish(stream?, frames, FPS, song.as_deref())).await
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the video took too long"))?
+}
+
+/// One thread draws while another encodes.
+async fn encode_animation(draw: Arc<Mutex<DrawAt>>, frames: usize, width: i32, height: i32) -> anyhow::Result<Vec<u8>> {
+    let permit = encoder_permit().await?;
+    let (w, h) = (width as usize, height as usize);
+    let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(2);
+    // blocking threads can't be cancelled, so the drawing stops when this is dropped with the request
+    let waiting = Arc::new(());
+    let watch = Arc::downgrade(&waiting);
+
+    let drawing = tokio::task::spawn_blocking(move || {
+        let mut draw = draw.lock().map_err(|_| anyhow::anyhow!("the theme failed to draw"))?;
+        let mut surface = super::image::draw_surface(width, height, |_| {})?;
+        for i in 0..frames {
+            if watch.strong_count() == 0 {
+                break;
+            }
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::TRANSPARENT);
+            let saved = canvas.save();
+            draw(canvas, i as f32 / frames as f32);
+            canvas.restore_to_count(saved);
+            // only fails if the encoder stopped, and its error is the one that matters
+            if sender.blocking_send(to_i420(&super::image::read_pixels(&mut surface)?, w, h)?).is_err() {
+                break;
+            }
+        }
+        anyhow::Ok(())
+    });
+    let encoding = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let mut encoder = Encoder::new(w, h, FPS, ANIMATION_QUALITY)?;
+        let mut stream = Vec::new();
+        while let Some(frame) = receiver.blocking_recv() {
+            stream.extend_from_slice(encoder.encode(&frame, None)?);
+        }
+        anyhow::Ok(stream)
+    });
+    let (drawn, stream) = tokio::join!(drawing, encoding);
+    drop(waiting);
+    let stream = stream??;
+    drawn??;
+    Ok(stream)
+}
+
+/// Each encode keeps a core busy, and the bot runs on the same machine.
+async fn encoder_permit() -> anyhow::Result<OwnedSemaphorePermit> {
+    static ENCODERS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
+    Ok(ENCODERS.clone().acquire_owned().await?)
 }
 
 /// The area around the cover, aligned to x264's 16x16 blocks.
@@ -156,16 +233,14 @@ async fn encode_loop(
     height: usize,
     pixels: Vec<u8>,
 ) -> anyhow::Result<(Vec<u8>, usize)> {
-    // each encode keeps a core busy, and the bot runs on the same machine
-    static ENCODERS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
-    let permit = ENCODERS.clone().acquire_owned().await?;
+    let permit = encoder_permit().await?;
 
     let Some((cover, region, file)) = moving else {
         return tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let picture = to_i420(&pixels, width, height);
+            let picture = to_i420(&pixels, width, height)?;
             let unchanged = vec![1; width.div_ceil(16) * height.div_ceil(16)];
-            let mut encoder = Encoder::new(width, height, fps)?;
+            let mut encoder = Encoder::new(width, height, fps, QUALITY)?;
             let mut stream = encoder.encode(&picture, None)?.to_vec();
             let frames = (fps * MAX_SECONDS) as usize;
             for _ in 1..frames {
@@ -180,11 +255,11 @@ async fn encode_loop(
     let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(8);
     let encode = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let mut picture = to_i420(&pixels, width, height);
+        let mut picture = to_i420(&pixels, width, height)?;
         let mask = Mask::new(region.mask(&cover)?, &region);
         let under = region.copy_from(&picture, width, height);
         let unchanged = region.unchanged_outside(width, height);
-        let mut encoder = Encoder::new(width, height, fps)?;
+        let mut encoder = Encoder::new(width, height, fps, QUALITY)?;
         let (mut stream, mut frames) = (Vec::new(), 0);
         while let Some(mut frame) = receiver.blocking_recv() {
             mask.blend(&mut frame, &under);
@@ -210,7 +285,7 @@ async fn finish(stream: Vec<u8>, frames: usize, fps: u32, song: Option<&Path>) -
         None => frames as f32 / fps as f32,
     };
     let (rate, length) = (fps.to_string(), seconds.to_string());
-    // raw h264 has no timestamps, and without them ffmpeg silently drops the song
+    // raw h264 has no timestamps, and ffmpeg drops the song without them
     let timestamps = format!("setts=pts=N:dts=N:duration=1:time_base=1/{fps}");
     let mut args = vec!["-r", &rate, "-f", "h264", "-i", "pipe:0"];
     let input = if let Some(song) = song {
@@ -228,21 +303,26 @@ async fn finish(stream: Vec<u8>, frames: usize, fps: u32, song: Option<&Path>) -
     Ok(video)
 }
 
-/// RGBA to I420, BT.709 limited range.
-fn to_i420(rgba: &[u8], width: usize, height: usize) -> Vec<u8> {
-    let weigh = |p: &[i32; 3], [r, g, b]: [i32; 3], base: i32| ((r * p[0] + g * p[1] + b * p[2] + (base << 16) + (1 << 15)) >> 16) as u8;
-    let mut out = Vec::with_capacity(width * height * 3 / 2);
-    out.extend(rgba.chunks_exact(4).map(|p| weigh(&[p[0] as i32, p[1] as i32, p[2] as i32], [11966, 40254, 4064], 16)));
-    for weights in [[-6596, -22188, 28784], [28784, -26145, -2639]] {
-        for rows in rgba.chunks_exact(width * 8) {
-            let (top, bottom) = rows.split_at(width * 4);
-            out.extend(top.chunks_exact(8).zip(bottom.chunks_exact(8)).map(|(a, b)| {
-                let average = std::array::from_fn(|i| (a[i] as i32 + a[i + 4] as i32 + b[i] as i32 + b[i + 4] as i32 + 2) / 4);
-                weigh(&average, weights, 128)
-            }));
-        }
-    }
-    out
+/// RGBA to I420, BT.709 limited range. Width and height must be even.
+fn to_i420(rgba: &[u8], width: usize, height: usize) -> anyhow::Result<Vec<u8>> {
+    use yuv::{BufferStoreMut::Borrowed, YuvConversionMode, YuvPlanarImageMut, YuvRange, YuvStandardMatrix};
+    anyhow::ensure!(width.is_multiple_of(2) && height.is_multiple_of(2), "cannot encode a {width}x{height} video");
+    let mut out = vec![0; width * height * 3 / 2];
+    let (y, uv) = out.split_at_mut(width * height);
+    let (u, v) = uv.split_at_mut(width * height / 4);
+    let mut planes = YuvPlanarImageMut {
+        y_plane: Borrowed(y),
+        y_stride: width as u32,
+        u_plane: Borrowed(u),
+        u_stride: width as u32 / 2,
+        v_plane: Borrowed(v),
+        v_stride: width as u32 / 2,
+        width: width as u32,
+        height: height as u32,
+    };
+    let (range, matrix) = (YuvRange::Limited, YuvStandardMatrix::Bt709);
+    yuv::rgba_to_yuv420(&mut planes, rgba, width as u32 * 4, range, matrix, YuvConversionMode::Balanced)?;
+    Ok(out)
 }
 
 impl Region {

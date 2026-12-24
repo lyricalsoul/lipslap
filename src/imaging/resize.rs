@@ -2,7 +2,7 @@ use skia_safe::{
     surfaces, AlphaType, ColorType, EncodedImageFormat, ISize, ImageInfo, Rect, SamplingOptions,
 };
 
-/// About 256 MB decoded. A tiny file can unpack to something huge.
+/// About 256 MB decoded. A small file can decode to much more than that.
 const MAX_PIXELS: i64 = 64_000_000;
 
 pub fn resize_cover_jpeg(bytes: &[u8], x: u32, y: u32, high_quality: bool) -> Option<Vec<u8>> {
