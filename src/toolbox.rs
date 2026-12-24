@@ -2,6 +2,8 @@ use skia_safe::textlayout::{Paragraph, ParagraphBuilder, ParagraphStyle, TextSha
 use skia_safe::{
     gradient, Canvas, ClipOp, Color, Color4f, ColorFilter, ColorMatrix, Font, Image, Paint, Point, RRect, Rect, TileMode,
 };
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 const LAYOUT_MAX_WIDTH: f32 = 100_000.0;
 
@@ -100,6 +102,8 @@ pub fn draw_image_at(canvas: &Canvas, image: &Image, x: f32, y: f32) {
 pub struct Piece {
     image: Image,
     corner: Point,
+    /// Copies moved by a fraction of a pixel, by quarters to the right and down.
+    shifted: RefCell<HashMap<(i32, i32), Image>>,
 }
 
 impl Piece {
@@ -110,13 +114,38 @@ impl Piece {
         let mut surface = skia_safe::surfaces::raster_n32_premul(size)?;
         surface.canvas().translate(-corner);
         draw(surface.canvas());
-        Some(Self { image: surface.image_snapshot(), corner })
+        Some(Self { image: surface.image_snapshot(), corner, shifted: Default::default() })
     }
 
     /// Draws it at its original coordinates.
     pub fn draw(&self, canvas: &Canvas) {
-        let smooth = skia_safe::SamplingOptions::from(skia_safe::FilterMode::Linear);
-        canvas.draw_image_with_sampling_options(&self.image, self.corner, smooth, None);
+        let matrix = canvas.local_to_device_as_3x3();
+        if !matrix.is_translate() {
+            canvas.draw_image_with_sampling_options(&self.image, self.corner, smooth_sampling(), None);
+            return;
+        }
+        // blending between pixels takes 10x longer than copying them, so do it once per quarter of a pixel
+        let quarters = |v: f32| (v * 4.0).round() as i32;
+        let (x, y) = (quarters(matrix.translate_x() + self.corner.x), quarters(matrix.translate_y() + self.corner.y));
+        let shift = (x.rem_euclid(4), y.rem_euclid(4));
+        let mut shifted = self.shifted.borrow_mut();
+        let image = match shift {
+            (0, 0) => &self.image,
+            _ => shifted.entry(shift).or_insert_with(|| self.shift(shift)),
+        };
+        canvas.save();
+        canvas.reset_matrix();
+        canvas.draw_image(image, (x.div_euclid(4), y.div_euclid(4)), None);
+        canvas.restore();
+    }
+
+    fn shift(&self, (x, y): (i32, i32)) -> Image {
+        let Some(mut surface) = skia_safe::surfaces::raster_n32_premul((self.image.width() + 1, self.image.height() + 1)) else {
+            return self.image.clone();
+        };
+        let by = Point::new(x as f32 / 4.0, y as f32 / 4.0);
+        surface.canvas().draw_image_with_sampling_options(&self.image, by, smooth_sampling(), None);
+        surface.image_snapshot()
     }
 }
 
@@ -452,7 +481,7 @@ pub fn glyphs(style: TextStyle, text: &str) -> Vec<Glyph> {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextBlock, TextStyle, glyphs, is_blank, one_line, paint};
+    use super::*;
 
     #[test]
     fn accents_are_limited_without_touching_real_languages() {
@@ -477,7 +506,7 @@ mod tests {
     fn a_block_of_text_stays_in_its_box() {
         let style = TextStyle { family: "Any", size: 25.0 };
         for text in ["short", &"a few words ".repeat(12), &"W".repeat(500), "one\ntwo\nthree\nfour\nfive"] {
-            let block = TextBlock::fit(style, 18.0, text, &paint(skia_safe::Color::BLACK), 440.0, 98.0, 1.32);
+            let block = TextBlock::fit(style, 18.0, text, &paint(Color::BLACK), 440.0, 98.0, 1.32);
             assert!(block.width > 0.0 && block.width <= 441.0 && block.height <= 98.0, "{text}: {}x{}", block.width, block.height);
             assert!((block.paragraph.height() - block.height).abs() < 3.0, "{text}: {}", block.paragraph.height());
         }
@@ -489,5 +518,30 @@ mod tests {
         assert_eq!(letters.len(), 3);
         assert!(letters.windows(2).all(|pair| pair[0].position.x < pair[1].position.x));
         assert!(letters.iter().all(|letter| letter.position.y.abs() < 1.0));
+    }
+
+    #[test]
+    fn a_piece_looks_the_same_wherever_it_moves() {
+        let piece = Piece::new(Rect::new(-10.0, -10.0, 10.0, 10.0), |canvas| {
+            canvas.draw_circle((0.0, 0.0), 8.0, &paint(skia_safe::Color::RED));
+        })
+        .unwrap();
+        // on a quarter of a pixel, the kept copy has to match drawing it from scratch
+        for (x, y) in [(20.0, 20.0), (20.25, 20.0), (19.5, 21.75), (-3.25, 5.5)] {
+            let render = |draw: &dyn Fn(&skia_safe::Canvas)| {
+                let mut surface = skia_safe::surfaces::raster_n32_premul((40, 40)).unwrap();
+                surface.canvas().translate((x, y));
+                draw(surface.canvas());
+                // whatever is drawn next has to stay in place
+                surface.canvas().draw_rect(Rect::from_wh(1.0, 1.0), &paint(skia_safe::Color::BLUE));
+                surface.peek_pixels().unwrap().bytes().unwrap().to_vec()
+            };
+            let kept = render(&|canvas| piece.draw(canvas));
+            let scratch = render(&|canvas| {
+                canvas.draw_image_with_sampling_options(&piece.image, piece.corner, smooth_sampling(), None);
+            });
+            let worst = kept.iter().zip(&scratch).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 2, "off by {worst} at ({x}, {y})");
+        }
     }
 }
