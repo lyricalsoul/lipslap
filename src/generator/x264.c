@@ -5,7 +5,7 @@
 
 x264_t *lipslap_x264_open(int width, int height, int fps, int quality) {
     x264_param_t p;
-    if (x264_param_default_preset(&p, "superfast", NULL) < 0) return NULL;
+    if (x264_param_default_preset(&p, "veryfast", NULL) < 0) return NULL;
     p.i_width = width;
     p.i_height = height;
     p.i_csp = X264_CSP_I420;

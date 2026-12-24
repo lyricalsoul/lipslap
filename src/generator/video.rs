@@ -20,8 +20,8 @@ const STILL_FPS: u32 = 5;
 const MAX_SECONDS: u32 = 30;
 /// x264's quality, lower is better.
 const QUALITY: u32 = 18;
-/// Looks the same as 18 when everything moves, and the file is 40% of the size.
-const ANIMATION_QUALITY: u32 = 26;
+/// Looks the same as 18 when everything moves, and the file is about a quarter of the size.
+const ANIMATION_QUALITY: u32 = 30;
 const MAX_PARTS: usize = 4;
 /// Someone is waiting for this and we already have the still image.
 const LIMIT: Duration = Duration::from_secs(10);
