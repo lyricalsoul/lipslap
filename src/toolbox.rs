@@ -189,6 +189,23 @@ fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// True when there's nothing to see: empty, only spaces, only invisible characters, or only accents with no letter.
+pub fn is_blank(text: &str) -> bool {
+    one_line(text).chars().all(|c| {
+        c.is_whitespace()
+            || matches!(c,
+                '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
+    })
+}
+
+/// Use it on text that goes inside other text. Without it, a right-to-left character in the
+/// text also reverses what comes after, like a closing quote.
+pub fn isolate(text: &str) -> String {
+    format!("\u{2066}{text}\u{2069}")
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Lines {
     One,
@@ -349,7 +366,7 @@ pub fn draw_text_wrapped(canvas: &Canvas, paint: &Paint, style: TextStyle, text:
 
 #[cfg(test)]
 mod tests {
-    use super::one_line;
+    use super::{is_blank, one_line};
 
     #[test]
     fn accents_are_limited_without_touching_real_languages() {
@@ -357,6 +374,16 @@ mod tests {
         assert_eq!(one_line("\u{301}\u{20dd}a \u{301}b"), "a b");
         for text in ["Vie\u{302}\u{323}t", "สวัสดี", "བོད་སྐད", "שָׁלוֹם", "नमस्ते", "👨\u{200d}👩\u{200d}👧", "1\u{fe0f}\u{20e3}", "🏴\u{e0067}\u{e0062}\u{e007f}"] {
             assert_eq!(one_line(text), text);
+        }
+    }
+
+    #[test]
+    fn invisible_text_is_blank() {
+        for blank in ["", "     ", "\u{200b}\u{200d}\u{2060}\u{feff}", "\u{3164}\u{3164}", "\u{2800}", "\u{301}\u{20dd}\u{200d}\u{fe0f}\u{20e3}", "\u{e000}\u{ffff}\u{7}"] {
+            assert!(is_blank(blank), "{blank:?}");
+        }
+        for text in ["renan", "\u{3164}a", "𔘓", "🏴\u{e0067}\u{e007f}", "."] {
+            assert!(!is_blank(text), "{text:?}");
         }
     }
 }
