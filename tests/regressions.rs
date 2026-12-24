@@ -197,6 +197,39 @@ fn shrunk_text_stays_centered() {
     assert!(left >= 0 && (left - right).abs() <= 6, "left gap {left}, right gap {right}");
 }
 
+/// Rows and columns with ink, for text written at (50, 200) with 300px of room.
+fn inked(text: &str, size: f32) -> (Vec<i32>, Vec<i32>) {
+    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 400)).unwrap();
+    surface.canvas().clear(skia_safe::Color::WHITE);
+    let style = toolbox::TextStyle { family: "Helvetica", size };
+    let black = toolbox::paint(skia_safe::Color::BLACK);
+    toolbox::write_text_considering_width(surface.canvas(), &black, style, text, skia_safe::Point::new(50.0, 200.0), 300.0);
+    let pixmap = surface.peek_pixels().unwrap();
+    let ink = |x, y| pixmap.get_color((x, y)) != skia_safe::Color::WHITE;
+    ((0..400).filter(|&y| (0..900).any(|x| ink(x, y))).collect(), (0..900).filter(|&x| (0..400).any(|y| ink(x, y))).collect())
+}
+
+#[test]
+fn a_line_of_text_stays_one_line() {
+    let expected = inked("um dois tres", 40.0);
+    for separator in ["\n", "\t", "\u{85}", "\u{2028}", "\u{2029}"] {
+        assert_eq!(inked(&["um", "dois", "tres"].join(separator), 40.0), expected, "{separator:?}");
+    }
+}
+
+#[test]
+fn characters_that_cannot_be_drawn_are_removed() {
+    assert_eq!(inked("re\u{7}n\u{1b}a\u{7f}n\u{e000}\u{f0000}\u{fffd}\u{ffff}", 40.0), inked("renan", 40.0));
+    assert!(inked("\u{301}\u{20dd}\u{200d}\u{fe0f}\u{20e3}", 40.0).0.is_empty(), "accents with no letter were drawn");
+}
+
+#[test]
+fn text_that_is_too_long_is_cut_before_it_gets_unreadable() {
+    let (rows, columns) = inked(&"W".repeat(128), 50.0);
+    assert!(rows.len() >= 12, "only {}px tall", rows.len());
+    assert!(columns[0] >= 49 && columns[columns.len() - 1] <= 351, "ends at {}", columns[columns.len() - 1]);
+}
+
 struct Photo;
 
 #[async_trait]

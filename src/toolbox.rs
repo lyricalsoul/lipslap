@@ -158,14 +158,54 @@ pub struct TextStyle<'a> {
     pub size: f32,
 }
 
-fn build_paragraph(style: TextStyle, text: &str, paint: &Paint, max_width: f32, line_height: Option<f32>, shadow: bool) -> Paragraph {
+/// How many accents a letter keeps. Real languages need two, more than that is decoration that leaves the line.
+const MAX_ACCENTS: usize = 3;
+
+/// Players write this text, so anything can be in it. Turns line breaks into spaces, and removes
+/// characters that can't be drawn, accents with no letter and accents stacked too high.
+fn one_line(text: &str) -> String {
+    let mut accents = MAX_ACCENTS;
+    text.chars()
+        .filter_map(|c| match c {
+            '\t'..='\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some(' '),
+            _ if c.is_control() || c as u32 & 0xFFFE == 0xFFFE => None,
+            // private use, noncharacters, and what's left of broken text
+            '\u{E000}'..='\u{F8FF}' | '\u{F0000}'.. | '\u{FDD0}'..='\u{FDEF}' | '\u{FFFD}' => None,
+            _ => Some(c),
+        })
+        .filter(|c| {
+            match c {
+                '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}' => {
+                    accents += 1;
+                    return accents <= MAX_ACCENTS;
+                }
+                // invisible, the letter before them still counts
+                '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' => {}
+                ' ' => accents = MAX_ACCENTS,
+                _ => accents = 0,
+            }
+            true
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lines {
+    One,
+    /// One line, cut with "…" if it's too long.
+    Cut,
+    /// As many as needed, this tall.
+    Wrapped(f32),
+}
+
+fn build_paragraph(style: TextStyle, text: &str, paint: &Paint, max_width: f32, lines: Lines, shadow: bool) -> Paragraph {
     let chain = crate::fonts::fallback_chain(style.family);
     let families: Vec<&str> = chain.iter().map(String::as_str).collect();
     let mut sk_style = SkTextStyle::new();
     sk_style.set_font_families(&families);
     sk_style.set_font_size(style.size);
     sk_style.set_foreground_paint(paint);
-    if let Some(line_height) = line_height {
+    if let Lines::Wrapped(line_height) = lines {
         sk_style.set_height(line_height / style.size);
         sk_style.set_height_override(true);
     }
@@ -174,42 +214,57 @@ fn build_paragraph(style: TextStyle, text: &str, paint: &Paint, max_width: f32, 
     }
     let mut para_style = ParagraphStyle::new();
     para_style.set_text_style(&sk_style);
+    if lines == Lines::Cut {
+        para_style.set_max_lines(1);
+        para_style.set_ellipsis("…");
+    }
     let mut builder = ParagraphBuilder::new(&para_style, crate::fonts::collection());
-    builder.add_text(text);
+    if let Lines::Wrapped(_) = lines { builder.add_text(text) } else { builder.add_text(one_line(text)) };
     let mut paragraph = builder.build();
     paragraph.layout(max_width);
     paragraph
 }
 
 pub fn measure_text_style(style: TextStyle, text: &str) -> f32 {
-    build_paragraph(style, text, &Paint::default(), LAYOUT_MAX_WIDTH, None, false).max_intrinsic_width()
+    build_paragraph(style, text, &Paint::default(), LAYOUT_MAX_WIDTH, Lines::One, false).max_intrinsic_width()
 }
 
 pub fn draw_str(canvas: &Canvas, text: &str, pos: Point, style: TextStyle, paint: &Paint) {
-    let paragraph = build_paragraph(style, text, paint, LAYOUT_MAX_WIDTH, None, false);
+    let paragraph = build_paragraph(style, text, paint, LAYOUT_MAX_WIDTH, Lines::One, false);
     let baseline = paragraph.alphabetic_baseline();
     paragraph.paint(canvas, Point::new(pos.x, pos.y - baseline));
 }
 
 pub fn draw_str_with_shadow(canvas: &Canvas, text: &str, pos: Point, style: TextStyle, paint: &Paint) {
-    let paragraph = build_paragraph(style, text, paint, LAYOUT_MAX_WIDTH, None, true);
+    let paragraph = build_paragraph(style, text, paint, LAYOUT_MAX_WIDTH, Lines::One, true);
     let baseline = paragraph.alphabetic_baseline();
     paragraph.paint(canvas, Point::new(pos.x, pos.y - baseline));
 }
 
-/// Shrinks the font until the text fits `max_width`. Returns the final width too.
+/// Below this share of its size, text is cut instead of shrunk.
+const SMALLEST: f32 = 0.4;
+
+/// Shrinks the font until the text fits `max_width`, down to `SMALLEST`. Returns the final width too.
 fn shrink_to_fit<'a>(mut style: TextStyle<'a>, text: &str, max_width: f32) -> (TextStyle<'a>, f32) {
+    let smallest = style.size * SMALLEST;
     let mut width = measure_text_style(style, text);
-    while width > max_width && style.size > 1.0 {
+    while width > max_width && style.size - 1.0 >= smallest {
         style.size -= 1.0;
         width = measure_text_style(style, text);
     }
-    (style, width)
+    (style, width.min(max_width))
+}
+
+/// Shrinks the text to fit `max_width`, and cuts it if it's still too long.
+fn fitted_paragraph(style: TextStyle, text: &str, paint: &Paint, max_width: f32) -> Paragraph {
+    let (style, width) = shrink_to_fit(style, text, max_width);
+    // rounded up, or text that fits exactly could lose its last letter
+    build_paragraph(style, text, paint, width.ceil() + 1.0, Lines::Cut, false)
 }
 
 pub fn write_text_considering_width(canvas: &Canvas, paint: &Paint, style: TextStyle, text: &str, pos: Point, max_width: f32) {
-    let (style, _) = shrink_to_fit(style, text, max_width);
-    draw_str(canvas, text, pos, style, paint);
+    let paragraph = fitted_paragraph(style, text, paint, max_width);
+    paragraph.paint(canvas, Point::new(pos.x, pos.y - paragraph.alphabetic_baseline()));
 }
 
 pub fn write_text_centralized_considering(
@@ -221,9 +276,9 @@ pub fn write_text_centralized_considering(
     y: f32,
     max_width: f32,
 ) {
-    let (style, width) = shrink_to_fit(style, text, max_width);
-    let x = left_boundary + (max_width - width) / 2.0;
-    draw_str(canvas, text, Point::new(x, y), style, paint);
+    let paragraph = fitted_paragraph(style, text, paint, max_width);
+    let x = left_boundary + (max_width - paragraph.longest_line()) / 2.0;
+    paragraph.paint(canvas, Point::new(x, y - paragraph.alphabetic_baseline()));
 }
 
 pub fn readable_number(n: f64) -> String {
@@ -287,7 +342,21 @@ pub fn row_layout(aspect_ratios: &[f32], area: Rect, gap: f32) -> Vec<GridCell> 
 }
 
 pub fn draw_text_wrapped(canvas: &Canvas, paint: &Paint, style: TextStyle, text: &str, pos: Point, max_width: f32, line_height: f32) {
-    let paragraph = build_paragraph(style, text, paint, max_width, Some(line_height), false);
+    let paragraph = build_paragraph(style, text, paint, max_width, Lines::Wrapped(line_height), false);
     let baseline = paragraph.alphabetic_baseline();
     paragraph.paint(canvas, Point::new(pos.x, pos.y - baseline));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::one_line;
+
+    #[test]
+    fn accents_are_limited_without_touching_real_languages() {
+        assert_eq!(one_line(&format!("g{}o", "\u{300}".repeat(50))), "g\u{300}\u{300}\u{300}o");
+        assert_eq!(one_line("\u{301}\u{20dd}a \u{301}b"), "a b");
+        for text in ["Vie\u{302}\u{323}t", "สวัสดี", "བོད་སྐད", "שָׁלוֹם", "नमस्ते", "👨\u{200d}👩\u{200d}👧", "1\u{fe0f}\u{20e3}", "🏴\u{e0067}\u{e0062}\u{e007f}"] {
+            assert_eq!(one_line(text), text);
+        }
+    }
 }
