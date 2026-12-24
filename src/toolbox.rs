@@ -96,6 +96,30 @@ pub fn draw_image_at(canvas: &Canvas, image: &Image, x: f32, y: f32) {
     canvas.draw_image_with_sampling_options(image, Point::new(x, y), smooth_sampling(), None);
 }
 
+/// A drawing kept as an image, so an animation can move it without redrawing it.
+pub struct Piece {
+    image: Image,
+    corner: Point,
+}
+
+impl Piece {
+    /// Anything drawn outside `area` is lost.
+    pub fn new(area: Rect, draw: impl FnOnce(&Canvas)) -> Option<Self> {
+        let corner = Point::new(area.left.floor(), area.top.floor());
+        let size = ((area.right - corner.x).ceil() as i32, (area.bottom - corner.y).ceil() as i32);
+        let mut surface = skia_safe::surfaces::raster_n32_premul(size)?;
+        surface.canvas().translate(-corner);
+        draw(surface.canvas());
+        Some(Self { image: surface.image_snapshot(), corner })
+    }
+
+    /// Draws it at its original coordinates.
+    pub fn draw(&self, canvas: &Canvas) {
+        let smooth = skia_safe::SamplingOptions::from(skia_safe::FilterMode::Linear);
+        canvas.draw_image_with_sampling_options(&self.image, self.corner, smooth, None);
+    }
+}
+
 pub fn duotone_filter(colors: &[&str]) -> ColorFilter {
     let stops: Vec<Color> = colors.iter().map(|c| color(c)).collect();
     let mut r_table = [0u8; 256];
@@ -158,12 +182,12 @@ pub struct TextStyle<'a> {
     pub size: f32,
 }
 
-/// How many accents a letter keeps. Real languages need two, more than that is decoration that leaves the line.
+/// Accents a letter can keep. Vietnamese needs two.
 const MAX_ACCENTS: usize = 3;
 
-/// Players write this text, so anything can be in it. Turns line breaks into spaces, and removes
-/// characters that can't be drawn, accents with no letter and accents stacked too high.
-fn one_line(text: &str) -> String {
+/// Turns line breaks into spaces. Removes characters that can't be drawn, accents with no letter
+/// and accents past `MAX_ACCENTS`.
+pub fn one_line(text: &str) -> String {
     let mut accents = MAX_ACCENTS;
     text.chars()
         .filter_map(|c| match c {
@@ -200,8 +224,8 @@ pub fn is_blank(text: &str) -> bool {
     })
 }
 
-/// Use it on text that goes inside other text. Without it, a right-to-left character in the
-/// text also reverses what comes after, like a closing quote.
+/// For text that goes inside other text. Without it, right-to-left characters also reverse what
+/// comes after them, like a closing quote.
 pub fn isolate(text: &str) -> String {
     format!("\u{2066}{text}\u{2069}")
 }
@@ -213,6 +237,8 @@ enum Lines {
     Cut,
     /// As many as needed, this tall.
     Wrapped(f32),
+    /// The same, but cut with "…" after this many.
+    AtMost(usize, f32),
 }
 
 fn build_paragraph(style: TextStyle, text: &str, paint: &Paint, max_width: f32, lines: Lines, shadow: bool) -> Paragraph {
@@ -222,7 +248,7 @@ fn build_paragraph(style: TextStyle, text: &str, paint: &Paint, max_width: f32, 
     sk_style.set_font_families(&families);
     sk_style.set_font_size(style.size);
     sk_style.set_foreground_paint(paint);
-    if let Lines::Wrapped(line_height) = lines {
+    if let Lines::Wrapped(line_height) | Lines::AtMost(_, line_height) = lines {
         sk_style.set_height(line_height / style.size);
         sk_style.set_height_override(true);
     }
@@ -231,8 +257,8 @@ fn build_paragraph(style: TextStyle, text: &str, paint: &Paint, max_width: f32, 
     }
     let mut para_style = ParagraphStyle::new();
     para_style.set_text_style(&sk_style);
-    if lines == Lines::Cut {
-        para_style.set_max_lines(1);
+    if let Lines::Cut | Lines::AtMost(..) = lines {
+        para_style.set_max_lines(if let Lines::AtMost(count, _) = lines { count } else { 1 });
         para_style.set_ellipsis("…");
     }
     let mut builder = ParagraphBuilder::new(&para_style, crate::fonts::collection());
@@ -364,9 +390,69 @@ pub fn draw_text_wrapped(canvas: &Canvas, paint: &Paint, style: TextStyle, text:
     paragraph.paint(canvas, Point::new(pos.x, pos.y - baseline));
 }
 
+/// Text in several lines, sized to fit a box.
+pub struct TextBlock {
+    paragraph: Paragraph,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl TextBlock {
+    /// Shrinks from `style.size` to `smallest`, and cuts the text if it still doesn't fit.
+    /// `line_height` is a multiple of the font size.
+    pub fn fit(mut style: TextStyle, smallest: f32, text: &str, paint: &Paint, max_width: f32, max_height: f32, line_height: f32) -> Self {
+        let text = one_line(text);
+        loop {
+            let line = style.size * line_height;
+            let paragraph = build_paragraph(style, &text, paint, max_width, Lines::Wrapped(line), false);
+            let lines = paragraph.line_number();
+            if lines as f32 * line <= max_height {
+                return Self { width: paragraph.longest_line(), height: lines as f32 * line, paragraph };
+            }
+            if style.size - 1.0 < smallest {
+                let count = ((max_height / line) as usize).clamp(1, lines);
+                let paragraph = build_paragraph(style, &text, paint, max_width, Lines::AtMost(count, line), false);
+                return Self { width: paragraph.longest_line(), height: count as f32 * line, paragraph };
+            }
+            style.size -= 1.0;
+        }
+    }
+
+    /// `corner` is the top left.
+    pub fn draw(&self, canvas: &Canvas, corner: Point) {
+        self.paragraph.paint(canvas, corner);
+    }
+}
+
+/// A letter of a line of text, already shaped.
+pub struct Glyph {
+    pub id: skia_safe::GlyphId,
+    pub font: Font,
+    /// Where it starts on the baseline. The line starts at 0.
+    pub position: Point,
+    /// False if it had to come from another font.
+    pub own_font: bool,
+}
+
+/// The letters of a line, to draw them one by one. `font.get_path` doesn't work for emoji.
+pub fn glyphs(style: TextStyle, text: &str) -> Vec<Glyph> {
+    let mut paragraph = build_paragraph(style, text, &Paint::default(), LAYOUT_MAX_WIDTH, Lines::One, false);
+    let baseline = paragraph.alphabetic_baseline();
+    let own = crate::fonts::font(style.family, style.size).typeface().unique_id();
+    let mut out = Vec::new();
+    paragraph.visit(|_, run| {
+        let Some(run) = run else { return };
+        for (&id, &position) in run.glyphs().iter().zip(run.positions()) {
+            let position = position + run.origin() - Point::new(0.0, baseline);
+            out.push(Glyph { id, font: run.font().clone(), position, own_font: run.font().typeface().unique_id() == own });
+        }
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_blank, one_line};
+    use super::{TextBlock, TextStyle, glyphs, is_blank, one_line, paint};
 
     #[test]
     fn accents_are_limited_without_touching_real_languages() {
@@ -385,5 +471,23 @@ mod tests {
         for text in ["renan", "\u{3164}a", "𔘓", "🏴\u{e0067}\u{e007f}", "."] {
             assert!(!is_blank(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_block_of_text_stays_in_its_box() {
+        let style = TextStyle { family: "Any", size: 25.0 };
+        for text in ["short", &"a few words ".repeat(12), &"W".repeat(500), "one\ntwo\nthree\nfour\nfive"] {
+            let block = TextBlock::fit(style, 18.0, text, &paint(skia_safe::Color::BLACK), 440.0, 98.0, 1.32);
+            assert!(block.width > 0.0 && block.width <= 441.0 && block.height <= 98.0, "{text}: {}x{}", block.width, block.height);
+            assert!((block.paragraph.height() - block.height).abs() < 3.0, "{text}: {}", block.paragraph.height());
+        }
+    }
+
+    #[test]
+    fn letters_come_out_in_order_on_the_baseline() {
+        let letters = glyphs(TextStyle { family: "Any", size: 40.0 }, "abc");
+        assert_eq!(letters.len(), 3);
+        assert!(letters.windows(2).all(|pair| pair[0].position.x < pair[1].position.x));
+        assert!(letters.iter().all(|letter| letter.position.y.abs() < 1.0));
     }
 }
