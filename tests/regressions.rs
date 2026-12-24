@@ -270,3 +270,30 @@ async fn a_failure_is_not_remembered() {
     assert!(imaging::load_image(&client, &url, 11, 11, true).await.is_err());
     assert!(imaging::load_image(&client, &url, 11, 11, true).await.is_ok());
 }
+
+#[test]
+fn rows_mix_shapes_at_one_height_inside_the_area() {
+    let area = skia_safe::Rect::from_xywh(100.0, 100.0, 1720.0, 880.0);
+    for squares in 0..=10 {
+        let ratios: Vec<f32> = (0..10).map(|i| if i < squares { 1.0 } else { 220.0 / 310.0 }).collect();
+        let cells = lipslap::toolbox::row_layout(&ratios, area, 50.0);
+        assert_eq!(cells.len(), 10);
+        for (cell, ratio) in cells.iter().zip(&ratios) {
+            assert!((cell.w / cell.h - ratio).abs() < 0.001 && (cell.h - cells[0].h).abs() < 0.001);
+            assert!(cell.x >= 99.9 && cell.x + cell.w <= 1820.1 && cell.y >= 99.9 && cell.y + cell.h <= 980.1);
+        }
+        for pair in cells.windows(2).filter(|p| p[0].y == p[1].y) {
+            assert!((pair[1].x - pair[0].x - pair[0].w - 50.0).abs() < 0.01);
+        }
+    }
+    assert!(lipslap::toolbox::row_layout(&[], area, 50.0).is_empty());
+}
+
+#[test]
+fn a_grid_of_ten_cards_stays_where_it_was() {
+    let area = skia_safe::Rect::from_xywh(100.0, 100.0, 1720.0, 880.0);
+    let cells = lipslap::toolbox::grid_layout(10, area, 220.0 / 310.0, 50.0);
+    // five columns, limited by the height: (880 - 50) / 2
+    assert!((cells[0].h - 415.0).abs() < 0.01 && (cells[0].y - 100.0).abs() < 0.01);
+    assert!((cells[5].y - 565.0).abs() < 0.01 && (cells[4].x + cells[4].w + cells[0].x - 1920.0).abs() < 0.01);
+}

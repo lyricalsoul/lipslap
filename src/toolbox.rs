@@ -246,48 +246,42 @@ pub struct GridCell {
     pub h: f32,
 }
 
+/// Cells of one shape, in the grid that makes them largest. The last row is centered.
 pub fn grid_layout(count: usize, area: Rect, aspect_ratio: f32, gap: f32) -> Vec<GridCell> {
-    if count == 0 {
+    row_layout(&vec![aspect_ratio; count], area, gap)
+}
+
+/// Like [`grid_layout`] for cells of different shapes: they all get the same height, and
+/// `aspect_ratios` (width / height) sets how wide each one is.
+pub fn row_layout(aspect_ratios: &[f32], area: Rect, gap: f32) -> Vec<GridCell> {
+    let gaps = |n: usize| (n as f32 - 1.0) * gap;
+
+    let mut best = (0, 0.0);
+    for cols in 1..=aspect_ratios.len() {
+        let rows = aspect_ratios.chunks(cols);
+        let tallest = (area.height() - gaps(rows.len())) / rows.len() as f32;
+        let height =
+            rows.map(|row| (area.width() - gaps(row.len())) / row.iter().sum::<f32>()).fold(tallest, f32::min);
+        if height > best.1 {
+            best = (cols, height);
+        }
+    }
+    let (cols, h) = best;
+    if cols == 0 {
         return Vec::new();
     }
 
-    let mut best: Option<(usize, usize, f32, f32)> = None;
-    for cols in 1..=count {
-        let rows = count.div_ceil(cols);
-        let mut cell_w = (area.width() - (cols as f32 - 1.0) * gap) / cols as f32;
-        let mut cell_h = cell_w / aspect_ratio;
-        if rows as f32 * cell_h + (rows as f32 - 1.0) * gap > area.height() {
-            cell_h = (area.height() - (rows as f32 - 1.0) * gap) / rows as f32;
-            cell_w = cell_h * aspect_ratio;
+    let rows = aspect_ratios.chunks(cols);
+    let mut y = area.top + (area.height() - rows.len() as f32 * h - gaps(rows.len())) / 2.0;
+    let mut cells = Vec::with_capacity(aspect_ratios.len());
+    for row in rows {
+        let row_w = row.iter().sum::<f32>() * h + gaps(row.len());
+        let mut x = area.left + (area.width() - row_w) / 2.0;
+        for ratio in row {
+            cells.push(GridCell { x, y, w: ratio * h, h });
+            x += ratio * h + gap;
         }
-        if cell_w <= 0.0 || cell_h <= 0.0 {
-            continue;
-        }
-        let is_better = match best {
-            None => true,
-            Some((_, _, best_w, _)) => cell_w > best_w,
-        };
-        if is_better {
-            best = Some((cols, rows, cell_w, cell_h));
-        }
-    }
-    let Some((cols, rows, cell_w, cell_h)) = best else {
-        return Vec::new();
-    };
-
-    let grid_h = rows as f32 * cell_h + (rows as f32 - 1.0) * gap;
-    let top = area.top + (area.height() - grid_h) / 2.0;
-
-    let mut cells = Vec::with_capacity(count);
-    for row in 0..rows {
-        let items_in_row = if row == rows - 1 { count - row * cols } else { cols };
-        let row_w = items_in_row as f32 * cell_w + (items_in_row as f32 - 1.0) * gap;
-        let left = area.left + (area.width() - row_w) / 2.0;
-        let y = top + row as f32 * (cell_h + gap);
-        for col in 0..items_in_row {
-            let x = left + col as f32 * (cell_w + gap);
-            cells.push(GridCell { x, y, w: cell_w, h: cell_h });
-        }
+        y += h + gap;
     }
     cells
 }
