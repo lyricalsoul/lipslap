@@ -1,4 +1,4 @@
-//! Everything that runs ffmpeg goes through here.
+//! Runs the ffmpeg command. We use it on whatever we download, so a broken file can't crash the server.
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -56,19 +56,6 @@ pub async fn read_frames(video: &Path, size: usize, frames: mpsc::Sender<Vec<u8>
     let status = child.wait().await?;
     anyhow::ensure!(status.success(), "ffmpeg failed to read {} ({status})", video.display());
     Ok(())
-}
-
-/// Duration in seconds.
-pub async fn duration(media: &Path) -> anyhow::Result<f32> {
-    let output = tokio::process::Command::new("ffprobe")
-        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
-        .arg(media)
-        .kill_on_drop(true)
-        .output()
-        .await?;
-    let seconds: f32 = String::from_utf8_lossy(&output.stdout).trim().parse()?;
-    anyhow::ensure!(seconds > 0.0, "{} is empty", media.display());
-    Ok(seconds)
 }
 
 /// Temp file for ffmpeg, deleted on drop.

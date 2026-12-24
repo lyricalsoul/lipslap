@@ -1,6 +1,7 @@
 mod image;
 #[cfg(target_os = "linux")]
 mod jpeg;
+mod mp4;
 mod video;
 mod x264;
 
@@ -9,7 +10,7 @@ pub use image::OutputFormat;
 use crate::imaging::{generation_cache_dir, write_atomic};
 use crate::template::{Animation, Draw, GenerateData, Registry};
 use skia_safe::Canvas;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long the same request gets the same image, so asking in a loop doesn't redraw it every time.
@@ -62,15 +63,24 @@ pub async fn generate(
     let overlays = std::mem::take(&mut data.overlays);
     let moves = !data.still && overlays.is_empty();
 
-    let (draw, animation): (Draw, _) = match animation {
+    let mut animated = None;
+    let draw: Draw = match animation {
         Some(Animation { seconds, audio_url, draw }) => {
-            let shared = Arc::new(Mutex::new(draw));
-            let first = shared.clone();
-            let draw_first = move |canvas: &Canvas| (first.lock().unwrap())(canvas, 0.0);
-            (Box::new(draw_first), moves.then_some((seconds, audio_url, shared)))
+            let draw = Arc::new(Mutex::new(draw));
+            if moves {
+                match video::animate(client, seconds, audio_url.as_deref(), draw.clone(), width, height).await {
+                    Ok(video) => animated = Some(video),
+                    Err(e) => eprintln!("no video for {id}, using the image: {e}"),
+                }
+            }
+            // the first moment can still work if a later one panicked
+            Box::new(move |canvas: &Canvas| draw.lock().unwrap_or_else(PoisonError::into_inner)(canvas, 0.0))
         }
-        None => (template.draw(client, &data).await?, None),
+        None => template.draw(client, &data).await?,
     };
+    if let Some(video) = animated {
+        return save(id, video, video::EXTENSION, start).await;
+    }
 
     let (image, pixels) = image::render_image(width, height, format, clip.is_some(), move |canvas| {
         draw(canvas);
@@ -79,26 +89,20 @@ pub async fn generate(
     .await?;
 
     let mut result = (image, format.extension());
-    let video = match (animation, &clip, pixels) {
-        (Some((seconds, song, draw)), ..) => Some(video::animate(client, seconds, song.as_deref(), draw, width, height).await),
-        (None, Some(clip), Some(pixels)) => Some(video::render(client, clip, width as usize, height as usize, pixels).await),
-        _ => None,
-    };
-    match video {
-        Some(Ok(video)) => result = (video, video::EXTENSION),
-        Some(Err(e)) => eprintln!("no video for {id}, using the image: {e}"),
-        None => {}
+    if let (Some(clip), Some(pixels)) = (&clip, pixels) {
+        match video::render(client, clip, width as usize, height as usize, pixels).await {
+            Ok(video) => result = (video, video::EXTENSION),
+            Err(e) => eprintln!("no video for {id}, using the image: {e}"),
+        }
     }
-    let (bytes, extension) = result;
-    let elapsed = start.elapsed().as_millis();
-    crate::logging::debug("generator.generate", &format!("generated {} for {id} in {elapsed}ms", data.theme));
-    write_atomic(&path(extension), &bytes).await?;
+    save(id, result.0, result.1, start).await
+}
 
-    Ok(GenerateOutcome {
-        id,
-        time_ms: elapsed,
-        extension,
-    })
+async fn save(id: String, bytes: Vec<u8>, extension: &'static str, start: Instant) -> anyhow::Result<GenerateOutcome> {
+    let time_ms = start.elapsed().as_millis();
+    crate::logging::debug("generator.generate", &format!("generated {id}.{extension} in {time_ms}ms"));
+    write_atomic(&generation_cache_dir().join(format!("{id}.{extension}")), &bytes).await?;
+    Ok(GenerateOutcome { id, time_ms, extension })
 }
 
 /// Same request, same id, so we can reuse the result. Changes on restart because the themes may have changed.

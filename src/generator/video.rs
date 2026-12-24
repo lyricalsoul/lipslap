@@ -1,12 +1,13 @@
 //! Makes videos: themes that move, or a picture with a moving cover, a song or both.
 //! For covers, we only touch the pixels around them and tell x264 the rest didn't change.
+use super::mp4::Stream;
 use super::x264::Encoder;
 use crate::ffmpeg::{self, TempFile};
 use crate::imaging::{cached_file, fetch, once, save_file};
 use crate::logging::timed_async;
 use crate::template::{Clip, Cover, DrawAt};
 use sha1::{Digest, Sha1};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
@@ -21,6 +22,7 @@ const MAX_SECONDS: u32 = 30;
 const QUALITY: u32 = 18;
 /// Looks the same as 18 when everything moves, and the file is 40% of the size.
 const ANIMATION_QUALITY: u32 = 26;
+const MAX_PARTS: usize = 4;
 /// Someone is waiting for this and we already have the still image.
 const LIMIT: Duration = Duration::from_secs(10);
 /// Can be longer than `LIMIT`, it keeps going in the background for the next request.
@@ -44,8 +46,8 @@ pub async fn render(client: &reqwest::Client, clip: &Clip, width: usize, height:
         let moving = clip.cover.clone().zip(region).zip(cover).map(|((c, r), file)| (c, r, file));
         let fps = if moving.is_some() { FPS } else { STILL_FPS };
         let encoding = encode_loop(moving, fps, width, height, pixels);
-        let (stream, frames) = timed_async(SCOPE, "encode frames", encoding).await?;
-        timed_async(SCOPE, "write mp4", finish(stream, frames, fps, song.as_deref())).await
+        let stream = timed_async(SCOPE, "encode frames", encoding).await?;
+        timed_async(SCOPE, "write mp4", stream.into_mp4(fps, width, height, song, MAX_SECONDS)).await
     })
     .await
     .map_err(|_| anyhow::anyhow!("the video took too long"))?
@@ -68,53 +70,47 @@ pub async fn animate(
             timed_async(SCOPE, "draw and encode frames", encode_animation(draw, frames, width, height)),
             timed_async(SCOPE, "prepare song", song)
         );
-        timed_async(SCOPE, "write mp4", finish(stream?, frames, FPS, song.as_deref())).await
+        let mp4 = stream?.into_mp4(FPS, width as usize, height as usize, song, MAX_SECONDS);
+        timed_async(SCOPE, "write mp4", mp4).await
     })
     .await
     .map_err(|_| anyhow::anyhow!("the video took too long"))?
 }
 
-/// One thread draws while another encodes.
-async fn encode_animation(draw: Arc<Mutex<DrawAt>>, frames: usize, width: i32, height: i32) -> anyhow::Result<Vec<u8>> {
-    let permit = encoder_permit().await?;
-    let (w, h) = (width as usize, height as usize);
-    let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(2);
-    // blocking threads can't be cancelled, so the drawing stops when this is dropped with the request
+/// Each thread does a part of the loop. They take turns to draw, and encode at the same time.
+async fn encode_animation(draw: Arc<Mutex<DrawAt>>, frames: usize, width: i32, height: i32) -> anyhow::Result<Stream> {
+    let permit = Arc::new(encoder_permit().await?);
+    // blocking threads can't be cancelled, so they stop when this is dropped with the request
     let waiting = Arc::new(());
-    let watch = Arc::downgrade(&waiting);
-
-    let drawing = tokio::task::spawn_blocking(move || {
-        let mut draw = draw.lock().map_err(|_| anyhow::anyhow!("the theme failed to draw"))?;
-        let mut surface = super::image::draw_surface(width, height, |_| {})?;
-        for i in 0..frames {
-            if watch.strong_count() == 0 {
-                break;
+    let part = |range: std::ops::Range<usize>| {
+        let (draw, permit, watch) = (draw.clone(), permit.clone(), Arc::downgrade(&waiting));
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let (w, h) = (width as usize, height as usize);
+            let mut surface = super::image::draw_surface(width, height, |_| {})?;
+            let mut encoder = Encoder::new(w, h, FPS, ANIMATION_QUALITY)?;
+            let mut stream = Stream::default();
+            for i in range {
+                anyhow::ensure!(watch.strong_count() > 0, "nobody is waiting for this video");
+                let canvas = surface.canvas();
+                canvas.clear(skia_safe::Color::TRANSPARENT);
+                let saved = canvas.save();
+                draw.lock().map_err(|_| anyhow::anyhow!("the theme failed to draw"))?(canvas, i as f32 / frames as f32);
+                canvas.restore_to_count(saved);
+                let pixels = surface.peek_pixels().ok_or_else(|| anyhow::anyhow!("failed to read pixels"))?;
+                let pixels = pixels.bytes().ok_or_else(|| anyhow::anyhow!("failed to read pixels"))?;
+                stream.push(encoder.encode(&to_i420(pixels, w, h)?, None)?);
             }
-            let canvas = surface.canvas();
-            canvas.clear(skia_safe::Color::TRANSPARENT);
-            let saved = canvas.save();
-            draw(canvas, i as f32 / frames as f32);
-            canvas.restore_to_count(saved);
-            // only fails if the encoder stopped, and its error is the one that matters
-            if sender.blocking_send(to_i420(&super::image::read_pixels(&mut surface)?, w, h)?).is_err() {
-                break;
-            }
-        }
-        anyhow::Ok(())
-    });
-    let encoding = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let mut encoder = Encoder::new(w, h, FPS, ANIMATION_QUALITY)?;
-        let mut stream = Vec::new();
-        while let Some(frame) = receiver.blocking_recv() {
-            stream.extend_from_slice(encoder.encode(&frame, None)?);
-        }
-        anyhow::Ok(stream)
-    });
-    let (drawn, stream) = tokio::join!(drawing, encoding);
-    drop(waiting);
-    let stream = stream??;
-    drawn??;
+            anyhow::Ok(stream)
+        })
+    };
+    // follows docker's cpu limit. each part starts with a full picture, so more of them make a bigger file
+    let count = std::thread::available_parallelism().map_or(2, |n| n.get()).min(MAX_PARTS).min(frames);
+    let parts: Vec<_> = (0..count).map(|i| part(frames * i / count..frames * (i + 1) / count)).collect();
+    let mut stream = Stream::default();
+    for part in parts {
+        stream.append(part.await??);
+    }
     Ok(stream)
 }
 
@@ -225,14 +221,14 @@ async fn prepare(client: &reqwest::Client, url: &str, extension: &'static str, f
     }
 }
 
-/// Encodes one loop of the cover, or a still video without one. Returns the stream and its frame count.
+/// Encodes one loop of the cover, or a still video without one.
 async fn encode_loop(
     moving: Option<(Cover, Region, PathBuf)>,
     fps: u32,
     width: usize,
     height: usize,
     pixels: Vec<u8>,
-) -> anyhow::Result<(Vec<u8>, usize)> {
+) -> anyhow::Result<Stream> {
     let permit = encoder_permit().await?;
 
     let Some((cover, region, file)) = moving else {
@@ -241,12 +237,12 @@ async fn encode_loop(
             let picture = to_i420(&pixels, width, height)?;
             let unchanged = vec![1; width.div_ceil(16) * height.div_ceil(16)];
             let mut encoder = Encoder::new(width, height, fps, QUALITY)?;
-            let mut stream = encoder.encode(&picture, None)?.to_vec();
-            let frames = (fps * MAX_SECONDS) as usize;
-            for _ in 1..frames {
-                stream.extend_from_slice(encoder.encode(&picture, Some(&unchanged))?);
+            let mut stream = Stream::default();
+            stream.push(encoder.encode(&picture, None)?);
+            for _ in 1..fps * MAX_SECONDS {
+                stream.push(encoder.encode(&picture, Some(&unchanged))?);
             }
-            Ok((stream, frames))
+            Ok(stream)
         })
         .await?;
     };
@@ -260,47 +256,19 @@ async fn encode_loop(
         let under = region.copy_from(&picture, width, height);
         let unchanged = region.unchanged_outside(width, height);
         let mut encoder = Encoder::new(width, height, fps, QUALITY)?;
-        let (mut stream, mut frames) = (Vec::new(), 0);
+        let mut stream = Stream::default();
         while let Some(mut frame) = receiver.blocking_recv() {
             mask.blend(&mut frame, &under);
             region.copy_to(&mut picture, &frame, width, height);
-            stream.extend_from_slice(encoder.encode(&picture, (frames > 0).then_some(&unchanged))?);
-            frames += 1;
+            stream.push(encoder.encode(&picture, (stream.frames() > 0).then_some(&unchanged))?);
         }
-        anyhow::Ok((stream, frames))
+        anyhow::Ok(stream)
     });
     let read = ffmpeg::read_frames(&file, region.width * region.height * 3 / 2, sender).await;
     let encoded = encode.await??;
     read?;
-    anyhow::ensure!(encoded.1 > 0, "the cover has no frames");
+    anyhow::ensure!(encoded.frames() > 0, "the cover has no frames");
     Ok(encoded)
-}
-
-/// Loops the video for as long as the song and writes the mp4. Without a song it plays once.
-async fn finish(stream: Vec<u8>, frames: usize, fps: u32, song: Option<&Path>) -> anyhow::Result<Vec<u8>> {
-    let output = TempFile::new(EXTENSION, &[]).await?;
-    // -shortest doesn't work here, it lets a few extra seconds of video through
-    let seconds = match song {
-        Some(song) => ffmpeg::duration(song).await?.min(MAX_SECONDS as f32),
-        None => frames as f32 / fps as f32,
-    };
-    let (rate, length) = (fps.to_string(), seconds.to_string());
-    // raw h264 has no timestamps, and ffmpeg drops the song without them
-    let timestamps = format!("setts=pts=N:dts=N:duration=1:time_base=1/{fps}");
-    let mut args = vec!["-r", &rate, "-f", "h264", "-i", "pipe:0"];
-    let input = if let Some(song) = song {
-        args.extend(["-i", song.to_str().unwrap_or_default(), "-map", "0:v", "-map", "1:a"]);
-        stream.repeat(((fps as f32 * seconds).ceil() as usize).div_ceil(frames))
-    } else {
-        stream
-    };
-    args.extend(["-c", "copy", "-bsf:v", &timestamps, "-t", &length, "-movflags", "+faststart", output.path()]);
-    ffmpeg::run(&args, input, LIMIT).await?;
-
-    let video = tokio::fs::read(output.path()).await?;
-    let has = |kind: &[u8]| video.windows(kind.len()).any(|bytes| bytes == kind);
-    anyhow::ensure!(has(b"vide") && (song.is_none() || has(b"soun")), "the video came out without its picture or sound");
-    Ok(video)
 }
 
 /// RGBA to I420, BT.709 limited range. Width and height must be even.

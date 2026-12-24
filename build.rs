@@ -1,8 +1,17 @@
-//! Builds x264.c. Needs `libx264-dev`.
+//! Builds our C files. Needs `libx264-dev` and `libavformat-dev`.
 fn main() {
-    let x264 = pkg_config::probe_library("x264").expect("libx264 with its headers is required");
-    cc::Build::new().file("src/generator/x264.c").includes(&x264.include_paths).warnings(true).compile("lipslap_x264");
+    let mut build = cc::Build::new();
+    for library in ["x264", "libavformat"] {
+        let found = pkg_config::probe_library(library).unwrap_or_else(|e| panic!("{library} with its headers is required: {e}"));
+        build.includes(&found.include_paths);
+    }
+    for file in ["src/generator/x264.c", "src/generator/mp4.c"] {
+        build.file(file);
+        println!("cargo:rerun-if-changed={file}");
+    }
+    build.warnings(true).compile("lipslap_video");
     // has to come after our static lib, the linker resolves symbols left to right
-    println!("cargo:rustc-link-lib=x264");
-    println!("cargo:rerun-if-changed=src/generator/x264.c");
+    for library in ["x264", "avformat", "avcodec", "avutil"] {
+        println!("cargo:rustc-link-lib={library}");
+    }
 }

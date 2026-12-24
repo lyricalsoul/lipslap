@@ -48,13 +48,13 @@ More in [`examples`](examples). Run one with `cargo run --example animation`.
 
 ## Setup
 
-You need [ffmpeg](https://ffmpeg.org) in your `PATH` and the x264 headers. On Linux, also libjpeg-turbo.
+You need [ffmpeg](https://ffmpeg.org) in your `PATH`, and the headers of its libraries and x264. On Linux, also libjpeg-turbo.
 
 ```sh
 # macOS
 brew install ffmpeg x264 pkg-config
 # Debian and Ubuntu
-apt install ffmpeg pkg-config clang libclang-dev libx264-dev libturbojpeg0-dev
+apt install ffmpeg pkg-config clang libclang-dev libavformat-dev libx264-dev libturbojpeg0-dev
 ```
 
 Put your fonts (`.ttf` or `.otf`) anywhere inside `./assets/fonts`. The file name becomes the family name: `Montserrat-ExtraBold.ttf` is `Montserrat Extra Bold`. If a font doesn't have a letter, lipslap looks in your other fonts, then in the system's.
